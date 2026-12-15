@@ -58,7 +58,7 @@ const response = {
 };
 const api = vi.fn();
 beforeEach(() => {
-  vi.stubEnv("SHOPIFY_ALLOWED_SHOP", shop);
+  vi.stubEnv("SHOPIFY_ALLOWED_SHOPS", shop);
   vi.stubEnv("SHOPIFY_SCOPES", "read_orders");
   vi.stubEnv("SHOPIFY_CLIENT_ID", randomUUID());
   vi.stubEnv("SHOPIFY_CLIENT_SECRET", secret);
@@ -141,6 +141,10 @@ test.each(["Owner", "Administrator"])(
   "%s callback consumes state, encrypts both tokens and blocks replay",
   async (role) => {
     fake.role = role;
+    const other = "existing.myshopify.com";
+    vi.stubEnv("SHOPIFY_ALLOWED_SHOPS", shop + "," + other);
+    const prior = seal({ access_token: randomUUID() }, id + other);
+    fake.stores[other] = prior;
     fake.jar.set(
       "oauth",
       seal({ state, shop, expires: Date.now() + 60000 }, binding),
@@ -157,6 +161,8 @@ test.each(["Owner", "Administrator"])(
     expect(body.get("code")).toBe("test-code");
     expect(body.get("expiring")).toBe("1");
     const stored = fake.stores[shop];
+    expect(fake.stores[other]).toBe(prior);
+    expect(Object.keys(fake.stores)).toHaveLength(2);
     expect(stored.includes(access) || stored.includes(refresh)).toBe(false);
     expect(unseal(stored, id + shop)).toMatchObject({
       access_token: access,
@@ -284,12 +290,26 @@ test("read-only pagination backs off on throttle and stops on persistent limits"
   expect(api).toHaveBeenCalledTimes(3);
 });
 test("allowlist accepts both exact store domains and forbids suffix spoofing", async () => {
-  vi.stubEnv("SHOPIFY_ALLOWED_SHOP", shop + ", another.myshopify.com");
+  vi.stubEnv("SHOPIFY_ALLOWED_SHOPS", shop + ", another.myshopify.com");
   const { allowedShop } = await import("../lib/shop");
   expect(allowedShop(shop)).toBe(true);
   expect(allowedShop("another.myshopify.com")).toBe(true);
   expect(allowedShop("other.myshopify.com")).toBe(false);
   expect(allowedShop("another.myshopify.com.invalid")).toBe(false);
+  vi.stubEnv(
+    "SHOPIFY_ALLOWED_SHOPS",
+    " ,*,bad-.myshopify.com,https://bad.myshopify.com",
+  );
+  expect(allowedShop("bad-.myshopify.com")).toBe(false);
+  expect(allowedShop("bad.myshopify.com")).toBe(false);
+  vi.stubEnv("SHOPIFY_ALLOWED_SHOP", shop);
+  vi.stubEnv("SHOPIFY_ALLOWED_SHOPS", "");
+  expect(allowedShop(shop)).toBe(false);
+  expect(() => callbackParams(callback(), secret)).toThrow();
+  vi.stubEnv("SHOPIFY_ALLOWED_SHOPS", undefined);
+  expect(allowedShop(shop)).toBe(true);
+  vi.stubEnv("SHOPIFY_ALLOWED_SHOP", undefined);
+  expect(allowedShop(shop)).toBe(false);
 });
 test.each([
   ["Shipping employee", 0],

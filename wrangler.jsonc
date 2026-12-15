@@ -8,6 +8,7 @@
   "keep_vars": true,
   "vars": {
     "APP_URL": "https://shipflow-private.dirgh2811.workers.dev",
+    "SHOPIFY_ALLOWED_SHOPS": "shipflow-test-score.myshopify.com",
     "SHIPFLOW_DEMO": "false",
     "SHIPFLOW_RETENTION_ENABLED": "false"
   },

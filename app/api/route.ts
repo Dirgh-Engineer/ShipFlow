@@ -46,6 +46,7 @@ import {
   token,
   unseal,
   allowedShop,
+  approvedDomains,
   callbackParams,
   checkState,
   readScope,
@@ -178,6 +179,7 @@ export async function POST(req: Request) {
         ? preferred
         : stores[0] || "");
     if (action === "connect") {
+      shop = a.shop.trim().toLowerCase();
       if (demo || !shopifyReady)
         fail("Live connections require Supabase and Shopify configuration.");
       if (!allowedShop(shop))
@@ -456,7 +458,7 @@ export async function POST(req: Request) {
       role,
       shop,
       stores: available,
-      allowedShop: admin(role) ? e.SHOPIFY_ALLOWED_SHOP || "" : "",
+      allowedShop: admin(role) ? approvedDomains().join(",") : "",
       preview: preview?.id,
       ...workspaceData(
         visibleState,

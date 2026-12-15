@@ -210,8 +210,8 @@ async function main() {
   const a = await account(),
     b = await account();
   await browserCheck(a.creds);
-  if (e.SHOPIFY_ALLOWED_SHOP === "shipflow-test-score.myshopify.com") {
-    const shop = e.SHOPIFY_ALLOWED_SHOP;
+  if (e.SHOPIFY_ALLOWED_SHOPS === "shipflow-test-score.myshopify.com") {
+    const shop = e.SHOPIFY_ALLOWED_SHOPS;
     const denied = await a.app.post("connect", {
       shop: "other.myshopify.com",
       version: a.load.version,

@@ -91,7 +91,7 @@ const post = async (params: object) =>
     }),
   );
 beforeEach(() => {
-  vi.stubEnv("SHOPIFY_ALLOWED_SHOP", shop);
+  vi.stubEnv("SHOPIFY_ALLOWED_SHOPS", shop);
   vi.stubEnv("SHOPIFY_SCOPES", "read_orders");
   vi.stubEnv("TOKEN_KEY", randomBytes(32).toString("base64"));
   vi.stubGlobal("fetch", fetcher);
@@ -204,6 +204,62 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+test.each(["Owner", "Administrator"])(
+  "multi-store connect for %s requires an explicit approved domain",
+  async (role) => {
+    subject.role = role;
+    const other = "second.myshopify.com";
+    vi.stubEnv(
+      "SHOPIFY_ALLOWED_SHOPS",
+      shop + ", SECOND.myshopify.com, " + other,
+    );
+    const loaded = await (await post({ page: "stores" })).json();
+    expect(loaded.allowedShop).toEqual(shop + "," + other);
+    const request = async (domain: string) =>
+      post({ action: "connect", shop: domain });
+    for (const domain of [
+      "",
+      " ",
+      "other.myshopify.com",
+      other + ".invalid",
+      other + "/",
+      "https://" + other,
+      "user@" + other,
+    ]) {
+      expect((await request(domain)).status).toBe(400);
+    }
+    const link = new URL(
+      (await (await request(" SECOND.myshopify.com ")).json()).url,
+    );
+    expect(link.origin).toBe("https://" + other);
+    expect(link.pathname).toBe("/admin/oauth/authorize");
+    expect(link.searchParams.get("scope")).toBe("read_orders");
+    expect(fetcher).not.toHaveBeenCalled();
+  },
+);
+test("multi-store employee cannot view or query a newly connected store", async () => {
+  const other = "second.myshopify.com",
+    email = "owner@example.com";
+  subject.role = "Shipping employee";
+  s.stores[other] = seal({}, id + other);
+  s.identities[email] = id;
+  s.staff = {
+    [email]: {
+      uid: id,
+      name: "Staff",
+      role: "Shipping employee",
+      stores: [shop],
+      status: "Active",
+      created: "",
+      revokedAt: 0,
+    },
+  };
+  const data = await (await post({ page: "history" })).json();
+  expect(data.stores).toEqual([shop]);
+  expect(data.allowedShop).toBe("");
+  expect((await post({ page: "orders", shop: other })).status).toBe(400);
+  expect(fetcher).not.toHaveBeenCalled();
 });
 test("employee permissions block writes, staff, Shopify authorization and historical exports before side effects", async () => {
   subject.role = "Shipping employee";

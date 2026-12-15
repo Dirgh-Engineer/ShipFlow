@@ -9,17 +9,26 @@ import { Fields, Order } from "./model";
 const env = process.env;
 export const readScope = "read_orders";
 export const scopeValid = () => env.SHOPIFY_SCOPES?.trim() === readScope;
-export const approvedDomains = () =>
-  env.SHOPIFY_ALLOWED_SHOP?.split(",")
-    .map((s) => s.trim())
-    .filter(Boolean) ?? [];
-export const allowedShop = (shop: string) =>
-  validShop(shop) &&
-  (approvedDomains().includes(shop) ||
-    (!env.SHOPIFY_ALLOWED_SHOP && !env.APP_URL?.startsWith("https://")));
 export class ShopifyAccessError extends Error {}
 export const validShop = (s: string) =>
-  /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]?\.myshopify\.com$/.test(s) && s.length < 80;
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com$/.test(s);
+export function approvedDomains() {
+  // Keep the existing test connection during migration. An explicit empty list denies all.
+  const test = "shipflow-test-score.myshopify.com";
+  const configured =
+    env.SHOPIFY_ALLOWED_SHOPS ??
+    (env.SHOPIFY_ALLOWED_SHOP === test ? test : "");
+  return [
+    ...new Set(
+      configured
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(validShop),
+    ),
+  ];
+}
+export const allowedShop = (shop: string) =>
+  validShop(shop) && approvedDomains().includes(shop);
 export function verify(
   raw: string | Buffer,
   sig: string,

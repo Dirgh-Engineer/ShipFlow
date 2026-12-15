@@ -690,17 +690,19 @@ export default function Client({
                         <input
                           required
                           name="shop"
-                          defaultValue={d.allowedShop.split(",")[0]}
+                          maxLength={80}
+                          autoCapitalize="none"
+                          spellCheck={false}
                           list="approved-stores"
-                          readOnly={
-                            !!d.allowedShop && !d.allowedShop.includes(",")
-                          }
-                          placeholder="shipflow-test-score.myshopify.com"
+                          placeholder="store-name.myshopify.com"
                         />
                         <datalist id="approved-stores">
-                          {d.allowedShop.split(",").map((x) => (
-                            <option key={x} value={x.trim()} />
-                          ))}
+                          {d.allowedShop
+                            .split(",")
+                            .filter(Boolean)
+                            .map((x) => (
+                              <option key={x} value={x.trim()} />
+                            ))}
                         </datalist>
                       </label>
                       <Button disabled={busy}>

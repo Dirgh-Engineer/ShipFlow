@@ -13,7 +13,7 @@ const dir = mkdtempSync(".next/qa-"),
   base = "http://127.0.0.1:3100";
 Object.assign(process.env, {
   APP_URL: base,
-  SHOPIFY_ALLOWED_SHOP: shop + "," + second,
+  SHOPIFY_ALLOWED_SHOPS: shop + "," + second,
   TOKEN_KEY:
     process.env.SHIPFLOW_TEST_KEY || randomBytes(32).toString("base64"),
   SHIPFLOW_DEMO: "false",

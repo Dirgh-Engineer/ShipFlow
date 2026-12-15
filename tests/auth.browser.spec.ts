@@ -87,6 +87,20 @@ test("direct login and invitation activation use password only", async ({
   await page.waitForURL("**/dashboard");
   expect(actions.slice(0, 2)).toEqual(["activate", "login"]);
 });
+test("single authorized store still allows editable Shopify domain", async ({
+  page,
+}) => {
+  await mockAuth(page, "Owner");
+  await page.goto("/stores");
+  const field = page.getByLabel("Shopify domain");
+  await expect(field).toBeEditable();
+  await field.fill("second.myshopify.com");
+  await expect(field).toHaveValue("second.myshopify.com");
+  await expect(page.locator("#approved-stores option")).toHaveAttribute(
+    "value",
+    shop,
+  );
+});
 test("owner chooses explicit store assignments and confirms before inviting", async ({
   page,
 }) => {
