@@ -419,14 +419,15 @@ function StaffForm({ d, record }: { d: Directory; record?: EmployeeSummary }) {
           Permission level
           <select value={role} onChange={(e) => setRole(e.target.value)}>
             <option value="Shipping employee">Employee</option>
-            <option>Administrator</option>
+            {d.role === "Owner" && <option>Administrator</option>}
           </select>
         </label>
       </div>
       {role === "Administrator" ? (
         <p>
           Administrators can access every connected store, review addresses,
-          approve repeat exports and manage shipping settings.
+          approve repeat exports, manage store connections, shipping settings
+          and employee access.
         </p>
       ) : (
         <fieldset>
@@ -511,7 +512,8 @@ function StaffForm({ d, record }: { d: Directory; record?: EmployeeSummary }) {
   );
 }
 export function StaffManager({ d }: { d: Directory }) {
-  if (d.role !== "Owner") return <p role="alert">Owner permission required.</p>;
+  if (!["Owner", "Administrator"].includes(d.role))
+    return <p role="alert">Access restricted.</p>;
   return (
     <section className="card pad">
       <h2 className="flex items-center gap-2">
@@ -530,20 +532,24 @@ export function StaffManager({ d }: { d: Directory }) {
         sign-in and does not establish successful MFA. Permission changes
         require a fresh sign-in.
       </p>
-      {d.staff?.map((record) => (
-        <details key={record.email}>
-          <summary>
-            {record.name || record.email} ·{" "}
-            {record.role === "Shipping employee" ? "Employee" : record.role} ·{" "}
-            {record.status}
-          </summary>
-          <p>
-            {record.email} · Created {localDate(record.created)} · Last sign-in{" "}
-            {localDate(record.lastLogin)}
-          </p>
-          {record.role !== "Owner" && <StaffForm d={d} record={record} />}
-        </details>
-      ))}
+      {d.staff
+        ?.filter(
+          (record) => d.role === "Owner" || record.role === "Shipping employee",
+        )
+        .map((record) => (
+          <details key={record.email}>
+            <summary>
+              {record.name || record.email} ·{" "}
+              {record.role === "Shipping employee" ? "Employee" : record.role} ·{" "}
+              {record.status}
+            </summary>
+            <p>
+              {record.email} · Created {localDate(record.created)} · Last
+              sign-in {localDate(record.lastLogin)}
+            </p>
+            {record.role !== "Owner" && <StaffForm d={d} record={record} />}
+          </details>
+        ))}
     </section>
   );
 }

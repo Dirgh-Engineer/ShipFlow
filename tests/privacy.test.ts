@@ -66,6 +66,7 @@ vi.mock("../lib/session", () => {
       s,
       save: subject.save,
       guard: { verifiedAt: Date.now() - subject.age },
+      oauthBinding: "test-session",
       version: () => 0,
       orgs: [id],
     }),
@@ -422,3 +423,36 @@ test("expired history cannot unlock exports, even on a crafted request", async (
   expect(query).toMatch(/^query SelectedOrders/);
   expect(query).not.toMatch(/mutation|\bemail\b/i);
 });
+test("administrator may start read-only OAuth and disconnect a store with fresh MFA only", async () => {
+  subject.role = "Administrator";
+  vi.stubEnv("SHOPIFY_CLIENT_ID", randomUUID());
+  const uri = new URL((await (await post({ action: "connect" })).json()).url);
+  expect(uri.hostname).toBe(shop);
+  expect(uri.searchParams.get("scope")).toBe("read_orders");
+  expect(
+    (await post({ action: "connect", shop: "other.myshopify.com" })).status,
+  ).toBe(400);
+  subject.age = 300001;
+  for (const action of ["connect", "disconnect", "member"])
+    expect((await post({ action })).status).toBe(428);
+  expect(s.stores[shop]).toBeTruthy();
+  subject.age = 0;
+  const response = await post({ action: "disconnect" });
+  expect(response.status).toBe(200);
+  expect(s.stores[shop]).toBeUndefined();
+  expect(subject.save).toHaveBeenCalledWith("disconnect " + shop);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+test.each(["Owner", "Administrator"])(
+  "%s can see retained history without restoring disconnected store access",
+  async (role) => {
+    subject.role = role;
+    delete s.stores[shop];
+    const result = await (await post({ page: "history", shop: "" })).json();
+    expect(result.history[0].id).toBe(batch);
+    expect(result.history[0].by).toBe("admin@example.com");
+    expect(result.stores).toHaveLength(0);
+    expect((await post({ page: "history", batch })).status).toBe(400);
+    expect(fetcher).not.toHaveBeenCalled();
+  },
+);

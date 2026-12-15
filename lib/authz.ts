@@ -63,15 +63,44 @@ export function canSignIn(
     profile.revokedAt < startedAt
   );
 }
+// Authorize both the active membership and any pending/inactive staff record.
+// A matching email alone cannot authorize reassignment of a protected UID.
 export function mayManageStaff(
+  s: State,
+  org: string,
   role: string,
   actor: string,
   target: string,
-  existing?: string,
+  requested?: string,
+  resolvedUid?: string,
 ) {
+  if (
+    !["Owner", "Administrator"].includes(role) ||
+    actor.toLowerCase() === target.toLowerCase()
+  )
+    return false;
+  const existing = s.members[target],
+    profile = s.staff?.[target];
+  if (existing === "Owner" || requested === "Owner") return false;
+  if (
+    role === "Administrator" &&
+    [existing, profile?.role, requested].some(
+      (r) => r !== undefined && r !== "Shipping employee",
+    )
+  )
+    return false;
+  const ids = [resolvedUid, s.identities[target], profile?.uid].filter(Boolean);
+  if (new Set(ids).size > 1) return false;
+  const uid = ids[0];
+  if (!uid) return true;
   return (
-    role === "Owner" &&
-    actor.toLowerCase() !== target.toLowerCase() &&
-    existing !== "Owner"
+    uid !== org &&
+    uid !== s.identities[actor] &&
+    !Object.entries(s.identities).some(
+      ([email, id]) => email !== target && id === uid,
+    ) &&
+    !Object.entries(s.staff ?? {}).some(
+      ([email, record]) => email !== target && record.uid === uid,
+    )
   );
 }

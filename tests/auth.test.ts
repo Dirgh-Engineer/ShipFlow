@@ -17,6 +17,7 @@ import { seal } from "../lib/shop";
 const account = "synthetic@example.invalid",
   org = randomUUID(),
   worker = randomUUID(),
+  manager = randomUUID(),
   sid = randomUUID(),
   factor = randomUUID(),
   shop = "test-a.myshopify.com",
@@ -161,7 +162,7 @@ vi.mock("@supabase/supabase-js", () => ({
 }));
 function setup(role: string) {
   s = configured();
-  uid = role === "Owner" ? org : worker;
+  uid = role === "Owner" ? org : role === "Administrator" ? manager : worker;
   email = account;
   s.members[email] = role;
   s.identities[email] = uid;
@@ -261,7 +262,7 @@ test("first MFA enrollment, downgraded AAL, expired guard and wrong user", async
     );
   }
 });
-test("employee and administrator cannot elevate role, change owner or invite", async () => {
+test("only owner may invite administrators, and no one can reassign themselves", async () => {
   for (const role of ["Administrator", "Shipping employee", "Owner"]) {
     setup(role);
     await begin();
@@ -444,14 +445,12 @@ test("remember choice survives MFA, rotation and step-up without extending the a
   expect(freshMfa(await context())).toBe(true);
   vi.setSystemTime(now + 29 * day);
   const rotated = randomUUID();
-  const sessionSpy = vi
-    .spyOn(auth, "setSession")
-    .mockResolvedValueOnce({
-      data: {
-        user: user(),
-        session: { access_token: token("aal2"), refresh_token: rotated },
-      },
-    });
+  const sessionSpy = vi.spyOn(auth, "setSession").mockResolvedValueOnce({
+    data: {
+      user: user(),
+      session: { access_token: token("aal2"), refresh_token: rotated },
+    },
+  });
   const old = await context();
   expect(freshMfa(old)).toBe(false);
   expect(jar.get("refresh")).toBe(rotated);
@@ -506,4 +505,103 @@ test("failed logout revocation still clears remembered cookies", async () => {
   await expect(logout()).rejects.toThrow("revocation could not be confirmed");
   expect(jar.size).toBe(0);
   await expect(context()).rejects.toThrow("Sign in required");
+});
+test("administrator manages an employee through invitation, verification, assignment, revocation and reactivation", async () => {
+  setup("Administrator");
+  await begin();
+  await complete();
+  const ctx = await context(),
+    target = "employee@example.invalid";
+  const act = (
+    Operation: string,
+    assigned = [shop],
+    Role = "Shipping employee",
+  ) =>
+    manageMember(ctx, {
+      action: "member",
+      email: target,
+      version: ctx.version(),
+      assigned,
+      fields: { Operation, Role, Name: "Employee" },
+    });
+  await act("Invite");
+  expect(ctx.s.staff?.[target]?.status).toBe("Pending");
+  await act("Resend");
+  await act("Assign");
+  expect(authorizedStores(ctx.s, "Shipping employee", target)).toEqual([shop]);
+  await act("Update", [other]);
+  expect(authorizedStores(ctx.s, "Shipping employee", target)).toEqual([other]);
+  await expect(act("Update", [other], "Administrator")).rejects.toThrow();
+  await expect(act("Update", ["outside.myshopify.com"])).rejects.toThrow();
+  await act("Revoke");
+  expect(canSignIn(ctx.s, org, worker, target, 1)).toBe(false);
+  await act("Deactivate");
+  expect(ctx.s.members[target]).toBeUndefined();
+  await act("Reactivate");
+  expect((await staffDirectory(ctx)).map((x) => x.email)).toEqual([target]);
+  expect(ctx.s.members[target]).toBe("Shipping employee");
+  expect(ctx.s.audit[0]).toContain("Reactivate");
+});
+test.each(["Active", "Inactive", "Pending"] as const)(
+  "administrator cannot target %s administrator, owner, self or identity alias",
+  async (status) => {
+    setup("Administrator");
+    await begin();
+    await complete();
+    const ctx = await context(),
+      peer = "peer@example.invalid",
+      owner = "owner@example.invalid";
+    ctx.s.staff![peer] = { ...ctx.s.staff![email], uid: worker, status };
+    if (status === "Active") {
+      ctx.s.members[peer] = "Administrator";
+      ctx.s.identities[peer] = worker;
+    }
+    ctx.s.members[owner] = "Owner";
+    ctx.s.identities[owner] = org;
+    const snapshot = structuredClone(ctx.s);
+    const act = (
+      target: string,
+      Operation: string,
+      Role = "Shipping employee",
+    ) =>
+      manageMember(ctx, {
+        action: "member",
+        email: target,
+        version: ctx.version(),
+        assigned: [shop],
+        fields: { Operation, Role, Name: "Test" },
+      });
+    for (const target of [peer, owner, email, email.toUpperCase()]) {
+      for (const task of [
+        "Assign",
+        "Invite",
+        "Resend",
+        "Revoke",
+        "Deactivate",
+        "Reactivate",
+        "Update",
+      ])
+        await expect(act(target, task)).rejects.toThrow();
+    }
+    for (const role of ["Administrator", "Owner"])
+      await expect(
+        act("new@example.invalid", "Invite", role),
+      ).rejects.toThrow();
+    await expect(act("alias@example.invalid", "Assign")).rejects.toThrow();
+    expect(ctx.s).toEqual(snapshot);
+    expect(auth.admin.inviteUserByEmail).not.toHaveBeenCalled();
+    expect(await staffDirectory(ctx)).toEqual([]);
+  },
+);
+test("Owner may still issue an Administrator invitation", async () => {
+  await begin();
+  await complete();
+  const ctx = await context();
+  await manageMember(ctx, {
+    action: "member",
+    email: "manager@example.invalid",
+    version: ctx.version(),
+    fields: { Operation: "Invite", Role: "Administrator", Name: "Manager" },
+  });
+  expect(ctx.s.staff?.["manager@example.invalid"]?.role).toBe("Administrator");
 });

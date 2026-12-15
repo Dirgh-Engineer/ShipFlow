@@ -1,3 +1,7 @@
+# Current V1 release
+
+See [release gates and migration rollback](V1-RELEASE.md) for the current test results, Administrator permissions and private repository update. The following earlier assessment predates the session and permission releases.
+
 # ShipFlow release decision • 14 December 2026
 
 **BLOCKED for production. Ready for private staging preparation.** No merchant connection, public deployment, DNS change, purchase, repository upload, live SQL change or retention execution was performed. All order tests used synthetic inputs. A local comparison read the private carrier reference for layout only. Neither it nor the sanitized workbook belongs in release source.

@@ -90,8 +90,17 @@ const nav = [
   ["account", "My account", Settings, "Account"],
 ] as const;
 function permitted(page: string, role: string) {
-  if (["employees", "security"].includes(page)) return role === "Owner";
-  if (["stores", "templates", "packages", "senders", "audit"].includes(page))
+  if (page === "security") return role === "Owner";
+  if (
+    [
+      "employees",
+      "stores",
+      "templates",
+      "packages",
+      "senders",
+      "audit",
+    ].includes(page)
+  )
     return admin(role);
   return true;
 }
@@ -486,9 +495,13 @@ export default function Client({
               onChange={(e) => run("load", { shop: e.target.value })}
             >
               {d &&
-                d.stores.length > 1 &&
+                (d.stores.length > 1 || (manage && page === "history")) &&
                 ["dashboard", "orders", "history"].includes(page) && (
-                  <option value="*">All assigned stores</option>
+                  <option value="*">
+                    {manage && page === "history"
+                      ? "All store history"
+                      : "All assigned stores"}
+                  </option>
                 )}
               {d?.stores.length ? (
                 d.stores.map((x) => (
@@ -502,7 +515,7 @@ export default function Client({
             </select>
             <ChevronDown />
           </div>
-          {d?.shop && (
+          {d?.shop && d.stores.length > 0 && (
             <span className="connected">
               <i />
               {demo ? "Demo store" : "Connected"}
@@ -585,7 +598,7 @@ export default function Client({
                         {x}
                         <Button
                           variant="outline"
-                          disabled={!owner || demo}
+                          disabled={!manage || demo}
                           onClick={() =>
                             confirm(
                               "Remove local access? Also uninstall in Shopify to revoke the grant.",
@@ -657,7 +670,7 @@ export default function Client({
                       )}
                     </div>
                   ))}
-                  {owner && (
+                  {manage && (
                     <form onSubmit={(e) => run("connect", fields(e))}>
                       <p>
                         ShipFlow reads order details, recipient names and
@@ -700,7 +713,7 @@ export default function Client({
                   {...{ d, run, manage }}
                 />
               )}
-              {page === "employees" && owner && <StaffManager d={d} />}
+              {page === "employees" && manage && <StaffManager d={d} />}
               {page === "security" && owner && <SecurityPanel />}
               {page === "audit" && manage && <Audit d={d} />}
               {page === "templates" && (

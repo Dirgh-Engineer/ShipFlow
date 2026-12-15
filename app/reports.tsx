@@ -118,10 +118,14 @@ export function History({
                   <p>{b.orders.map((o) => o.number).join(", ")}</p>
                   {admin(d.role) && (
                     <Button
-                      disabled={busy || !b.orders.length}
+                      disabled={
+                        busy || !b.orders.length || !d.stores.includes(b.shop)
+                      }
                       onClick={() => onReview(b)}
                     >
-                      Review re-export
+                      {d.stores.includes(b.shop)
+                        ? "Review re-export"
+                        : "Store disconnected"}
                     </Button>
                   )}
                 </div>

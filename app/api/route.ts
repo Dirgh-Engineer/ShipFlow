@@ -161,10 +161,7 @@ export async function POST(req: Request) {
     const ctx = await context(a.org),
       { id, s, save, role } = ctx;
     if (action === "resume") return reply({ authenticated: !demo });
-    if (
-      ["member", "connect", "disconnect"].includes(action) &&
-      role !== "Owner"
-    )
+    if (["member", "connect", "disconnect"].includes(action) && !admin(role))
       fail("Access denied");
     if ((action === "export" && !ship(role)) || (a.batch && !admin(role)))
       fail("Access denied");
@@ -208,8 +205,11 @@ export async function POST(req: Request) {
     const preferred = await get("shop");
     const stores = authorizedStores(s, role, ctx.email);
     const multi = ["orders", "dashboard", "history"].includes(page);
+    const allHistory =
+      action === "load" && page === "history" && !a.batch && admin(role);
     let shop =
       a.shop ||
+      (allHistory ? "*" : "") ||
       (stores.includes(preferred) ||
       (preferred === "*" && multi && stores.length > 1)
         ? preferred
@@ -251,7 +251,9 @@ export async function POST(req: Request) {
     const available = authorizedStores(s, role, ctx.email);
     if (
       shop === "*" &&
-      (!multi || !["load", "export"].includes(action) || !available.length)
+      (!multi ||
+        !["load", "export"].includes(action) ||
+        (!available.length && !allHistory))
     )
       fail("Choose a single authorized store.");
     if (shop && shop !== "*" && !available.includes(shop))
@@ -343,8 +345,17 @@ export async function POST(req: Request) {
       };
       await save("template");
     }
-    if (shop) await cookie("shop", shop);
-    const scope = shop === "*" ? available : shop ? [shop] : [];
+    if (shop && !allHistory) await cookie("shop", shop);
+    // Retained batches remain readable after disconnect. Never extend the
+    // live order, re-export, or employee scopes to disconnected stores.
+    const scope =
+      shop === "*"
+        ? allHistory
+          ? [...new Set([...available, ...s.history.map((b) => b.shop)])]
+          : available
+        : shop
+          ? [shop]
+          : [];
     const preview =
       action === "load" && page === "history" && a.batch
         ? s.history.find((h) => h.shop === shop && h.id === a.batch)
@@ -482,7 +493,7 @@ export async function POST(req: Request) {
       role,
       shop,
       stores: available,
-      allowedShop: role === "Owner" ? e.SHOPIFY_ALLOWED_SHOP || "" : "",
+      allowedShop: admin(role) ? e.SHOPIFY_ALLOWED_SHOP || "" : "",
       preview: preview?.id,
       ...workspaceData(
         visibleState,
@@ -494,7 +505,7 @@ export async function POST(req: Request) {
       ),
       rows,
       exportedIds,
-      ...(page === "employees" && role === "Owner"
+      ...(page === "employees" && admin(role)
         ? { staff: await staffDirectory(ctx) }
         : {}),
       ...(page === "audit" && admin(role)
@@ -562,7 +573,7 @@ export async function GET(req: Request) {
     );
     const ctx = await context();
     const { id, oauthBinding, s, role, save } = ctx;
-    if (role !== "Owner" || !freshMfa(ctx)) throw Error();
+    if (!admin(role) || !freshMfa(ctx)) throw Error();
     checkState(await get("oauth"), oauthBinding, shop, state);
     await cookie("oauth", "", 0);
     const existing = await db()

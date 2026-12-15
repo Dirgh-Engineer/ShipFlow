@@ -55,6 +55,7 @@ async function mockAuth(page: Page, role: string) {
           email: work,
           shop,
           stores: [shop],
+          allowedShop: shop,
           version: 2,
           staff: [],
           members: {},
@@ -115,15 +116,28 @@ test("owner chooses explicit store assignments and confirms before inviting", as
   await page.getByRole("button", { name: "Verify and continue" }).click();
   await expect.poll(api.assigned).toEqual([shop]);
 });
-test("administrator navigation hides owner-only pages and rejects a direct employee management URL", async ({
+test("administrator can manage employees and stores without owner controls", async ({
   page,
 }) => {
   await mockAuth(page, "Administrator");
   await page.goto("/employees");
-  await expect(page.getByText(/Access restricted/)).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Invite an employee" }),
+  ).toBeVisible();
+  await expect(
+    page.getByLabel("Permission level").locator("option"),
+  ).toHaveCount(1);
+  await expect(page.getByLabel("Permission level")).toHaveValue(
+    "Shipping employee",
+  );
   await expect(
     page.getByRole("link", { name: "Employee management" }),
-  ).toHaveCount(0);
+  ).toBeVisible();
+  await page.goto("/stores");
+  await expect(
+    page.getByRole("button", { name: "Connect Shopify Store" }),
+  ).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Disconnect" })).toBeEnabled();
   await expect(
     page.getByRole("link", { name: "Security settings" }),
   ).toHaveCount(0);

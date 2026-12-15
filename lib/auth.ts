@@ -448,7 +448,7 @@ export async function manageMember(ctx: Context, a: AuthInput) {
     email = a.email;
   if (
     !email ||
-    !mayManageStaff(role, ctx.email, email, s.members[email]) ||
+    !mayManageStaff(s, ctx.id, role, ctx.email, email, a.fields.Role) ||
     demo
   ) {
     securityEvent("access.denied");
@@ -521,6 +521,8 @@ export async function manageMember(ctx: Context, a: AuthInput) {
         "Invitation failed. Check SMTP and whether this account is already verified.",
       );
     uid = invitation.data.user.id;
+    if (!mayManageStaff(s, ctx.id, role, ctx.email, email, next, uid))
+      fail("Protected account. Access denied.");
     created = invitation.data.user.created_at;
     status = "Pending";
   } else {
@@ -536,8 +538,8 @@ export async function manageMember(ctx: Context, a: AuthInput) {
         "This exact account must verify its email before access can be granted.",
       );
     uid = current.data;
-    if (uid === ctx.id || uid === s.identities[ctx.email])
-      fail("Changing the owner is prohibited.");
+    if (!mayManageStaff(s, ctx.id, role, ctx.email, email, next, uid))
+      fail("Protected account. Access denied.");
     s.members[email] = next;
     s.identities[email] = uid;
   }
@@ -569,10 +571,14 @@ export async function manageMember(ctx: Context, a: AuthInput) {
 }
 
 export async function staffDirectory(ctx: Context): Promise<EmployeeSummary[]> {
-  if (ctx.role !== "Owner") fail("Owner permission required.");
+  if (!["Owner", "Administrator"].includes(ctx.role)) fail("Access denied");
   const { s } = ctx;
   const emails = Array.from(
     new Set([...Object.keys(s.members), ...Object.keys(s.staff ?? {})]),
+  ).filter(
+    (email) =>
+      ctx.role === "Owner" ||
+      mayManageStaff(s, ctx.id, ctx.role, ctx.email, email),
   );
   const results: EmployeeSummary[] = [];
   for (let i = 0; i < emails.length; i += 5) {

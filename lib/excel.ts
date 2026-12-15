@@ -126,50 +126,32 @@ export async function generate(
       !p["Number of packages"])
   )
     throw Error("Verify master package settings");
-  const wb = await book(t.data),
-    s = wb.worksheets[0];
-  if (!t.data) {
-    s.addRow(t.headers);
-    s.columns.forEach((c) => (c.width = 22));
-    s.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
-    s.getRow(1).fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF193358" },
-    };
-    s.views = [{ state: "frozen", ySplit: 1 }];
-  }
-  orders.forEach((o, i) => {
-    const values = {
-      ...o,
-      ...p,
-      ...Object.fromEntries(
-        Object.entries(from).map(([k, v]) => ["Sender " + k, v]),
-      ),
-    } as unknown as Fields;
-    t.map.forEach((k, j) => {
-      const cell = s.getCell(i + 2, j + 1);
-      if (!master && i) cell.style = s.getCell(2, j + 1).style;
+  const senderValues = Object.fromEntries(
+    Object.entries(from).map(([k, v]) => ["Sender " + k, v]),
+  );
+  const numeric = new Set([
+    "Number of packages",
+    "Weight",
+    "Length",
+    "Width",
+    "Height",
+  ]);
+  function rowValues(o: Order) {
+    const values = { ...o, ...p, ...senderValues } as unknown as Fields;
+    return t.map.map((k, j) => {
       const value = k === "fixed" ? (t.fixed?.[j] ?? "") : (values[k] ?? "");
-      if (k === "phone" || k === "email") {
-        if (!master) cell.numFmt = "@";
-        cell.value = value.trim();
-      } else
-        cell.value =
-          [
-            "Number of packages",
-            "Weight",
-            "Length",
-            "Width",
-            "Height",
-          ].includes(k) && value !== ""
-            ? Number(value)
-            : /^[\s]*[=+\-@]/.test(value)
-              ? "'" + value
-              : value;
+      if (k === "phone" || k === "email") return value.trim();
+      if (numeric.has(k) && value !== "") return Number(value);
+      return /^[\s]*[=+\-@]/.test(value) ? "'" + value : value;
     });
-  });
+  }
   if (master) {
+    // Only the exact, sanitized SHA-256 match can avoid ExcelJS parsing.
+    if (t.map.length !== 39 || t.headers.length !== 39)
+      throw Error("Check master columns.");
+    const letters = t.map.map(
+      (_, j) => (j >= 26 ? "A" : "") + String.fromCharCode(65 + (j % 26)),
+    );
     // Only the byte-pinned, sanitized master follows this layout-specific path.
     // Keep styles, print settings, theme, sheet relationships and blank rows intact.
     const zip = await JSZip.loadAsync(Buffer.from(t.data!, "base64"));
@@ -185,10 +167,8 @@ export async function generate(
             m[2],
           ]),
         );
-        const cells = t.map.map((_, i) => {
-          const cell = s.getCell(+n, i + 1),
-            v = cell.value,
-            r = cell.address;
+        const cells = rowValues(orders[+n - 2]).map((v, i) => {
+          const r = letters[i] + n;
           const start = '<c r="' + r + '"' + (styles.get(r) ?? "");
           if (v === "" || v == null) return styles.has(r) ? start + "/>" : "";
           if (typeof v === "number") return start + "><v>" + v + "</v></c>";
@@ -208,7 +188,32 @@ export async function generate(
       },
     );
     zip.file(sheet, output, { createFolders: false });
-    return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+    return zip.generateAsync({
+      type: "nodebuffer",
+      compression: "DEFLATE",
+      compressionOptions: { level: 1 },
+    });
   }
+  const wb = await book(t.data),
+    s = wb.worksheets[0];
+  if (!t.data) {
+    s.addRow(t.headers);
+    s.columns.forEach((c) => (c.width = 22));
+    s.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+    s.getRow(1).fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FF193358" },
+    };
+    s.views = [{ state: "frozen", ySplit: 1 }];
+  }
+  orders.forEach((o, i) => {
+    rowValues(o).forEach((v, j) => {
+      const cell = s.getCell(i + 2, j + 1);
+      if (i) cell.style = s.getCell(2, j + 1).style;
+      if (["phone", "email"].includes(t.map[j])) cell.numFmt = "@";
+      cell.value = v;
+    });
+  });
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

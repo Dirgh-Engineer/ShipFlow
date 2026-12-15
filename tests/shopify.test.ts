@@ -18,6 +18,8 @@ const shop = "shipflow-test-score.myshopify.com",
   id = randomUUID(),
   binding = randomUUID();
 const fake = vi.hoisted(() => ({
+  role: "Owner",
+  age: 0,
   jar: new Map<string, string>(),
   stores: {} as Record<string, string>,
   save: vi.fn(),
@@ -28,10 +30,10 @@ vi.mock("../lib/session", () => ({
   shopifyReady: true,
   context: async () => ({
     id,
-    role: "Owner",
+    role: fake.role,
     s: { stores: fake.stores },
     save: fake.save,
-    guard: { verifiedAt: Date.now() },
+    guard: { verifiedAt: Date.now() - fake.age },
     oauthBinding: binding,
   }),
   get: (k: string) => fake.jar.get(k) || "",
@@ -62,6 +64,8 @@ beforeEach(() => {
   vi.stubEnv("SHOPIFY_CLIENT_SECRET", secret);
   vi.stubEnv("TOKEN_KEY", randomBytes(32).toString("base64"));
   vi.stubGlobal("fetch", api);
+  fake.role = "Owner";
+  fake.age = 0;
   fake.jar.clear();
   fake.stores = {};
   api.mockReset();
@@ -133,32 +137,36 @@ test("foreign session, altered state, hostile shop, expired nonce and tampering 
   ).toContain("failed");
   expect(api).not.toHaveBeenCalled();
 });
-test("callback consumes state, exchanges code, encrypts both tokens and blocks replay", async () => {
-  fake.jar.set(
-    "oauth",
-    seal({ state, shop, expires: Date.now() + 60000 }, binding),
-  );
-  api.mockResolvedValueOnce(Response.json(response));
-  const req = new Request(callback());
-  const result = await GET(req);
-  expect(result.headers.get("location")).toBe(base + "/orders");
-  expect(fake.save).toHaveBeenCalledOnce();
-  expect(api.mock.calls[0][0]).toBe(
-    "https://" + shop + "/admin/oauth/access_token",
-  );
-  const body = api.mock.calls[0][1].body;
-  expect(body.get("code")).toBe("test-code");
-  expect(body.get("expiring")).toBe("1");
-  const stored = fake.stores[shop];
-  expect(stored.includes(access) || stored.includes(refresh)).toBe(false);
-  expect(unseal(stored, id + shop)).toMatchObject({
-    access_token: access,
-    refresh_token: refresh,
-  });
-  expect(() => unseal(stored, "wrong" + shop)).toThrow();
-  expect((await GET(req)).headers.get("location")).toContain("failed");
-  expect(api).toHaveBeenCalledOnce();
-});
+test.each(["Owner", "Administrator"])(
+  "%s callback consumes state, encrypts both tokens and blocks replay",
+  async (role) => {
+    fake.role = role;
+    fake.jar.set(
+      "oauth",
+      seal({ state, shop, expires: Date.now() + 60000 }, binding),
+    );
+    api.mockResolvedValueOnce(Response.json(response));
+    const req = new Request(callback());
+    const result = await GET(req);
+    expect(result.headers.get("location")).toBe(base + "/orders");
+    expect(fake.save).toHaveBeenCalledOnce();
+    expect(api.mock.calls[0][0]).toBe(
+      "https://" + shop + "/admin/oauth/access_token",
+    );
+    const body = api.mock.calls[0][1].body;
+    expect(body.get("code")).toBe("test-code");
+    expect(body.get("expiring")).toBe("1");
+    const stored = fake.stores[shop];
+    expect(stored.includes(access) || stored.includes(refresh)).toBe(false);
+    expect(unseal(stored, id + shop)).toMatchObject({
+      access_token: access,
+      refresh_token: refresh,
+    });
+    expect(() => unseal(stored, "wrong" + shop)).toThrow();
+    expect((await GET(req)).headers.get("location")).toContain("failed");
+    expect(api).toHaveBeenCalledOnce();
+  },
+);
 test("refresh, unexpected grant and local allowlist", async () => {
   const payload = { grant_type: "refresh_token", refresh_token: refresh };
   api.mockResolvedValueOnce(Response.json(response));
@@ -270,3 +278,22 @@ test("allowlist accepts both exact store domains and forbids suffix spoofing", a
   expect(allowedShop("other.myshopify.com")).toBe(false);
   expect(allowedShop("another.myshopify.com.invalid")).toBe(false);
 });
+test.each([
+  ["Shipping employee", 0],
+  ["Administrator", 301000],
+] as const)(
+  "OAuth callback denied for %s with insufficient authority or stale MFA",
+  async (role, age) => {
+    fake.role = role;
+    fake.age = age;
+    fake.jar.set(
+      "oauth",
+      seal({ state, shop, expires: Date.now() + 60000 }, binding),
+    );
+    expect(
+      (await GET(new Request(callback()))).headers.get("location"),
+    ).toContain("failed");
+    expect(api).not.toHaveBeenCalled();
+    expect(fake.save).not.toHaveBeenCalled();
+  },
+);
