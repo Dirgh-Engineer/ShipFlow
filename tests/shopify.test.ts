@@ -167,6 +167,19 @@ test.each(["Owner", "Administrator"])(
     expect(api).toHaveBeenCalledOnce();
   },
 );
+test("Workers rejects Shopify redirects without forwarding credentials or retrying", async () => {
+  const redirect = () => Response.redirect("https://example.invalid/", 307);
+  api.mockResolvedValueOnce(redirect()).mockResolvedValueOnce(redirect());
+  await expect(
+    token(shop, { grant_type: "refresh_token", refresh_token: refresh }),
+  ).rejects.toThrow("Unexpected redirect");
+  await expect(orders(shop, access)).rejects.toThrow("Unexpected redirect");
+  expect(api).toHaveBeenCalledTimes(2);
+  for (const [url, init] of api.mock.calls) {
+    expect(new URL(url).hostname).toBe(shop);
+    expect(init.redirect).toBe("manual");
+  }
+});
 test("refresh, unexpected grant and local allowlist", async () => {
   const payload = { grant_type: "refresh_token", refresh_token: refresh };
   api.mockResolvedValueOnce(Response.json(response));

@@ -106,7 +106,8 @@ export async function token(shop: string, params: Fields) {
     throw Error();
   const res = await fetch("https://" + shop + "/admin/oauth/access_token", {
     method: "POST",
-    redirect: "error",
+    // Workers supports manual redirects. Never follow credential-bearing requests.
+    redirect: "manual",
     cache: "no-store",
     signal: AbortSignal.timeout(30000),
     headers: {
@@ -119,6 +120,7 @@ export async function token(shop: string, params: Fields) {
       ...params,
     }),
   });
+  if (res.status >= 300 && res.status < 400) throw Error("Unexpected redirect");
   const t = await res.json();
   if (
     !res.ok ||
@@ -145,6 +147,8 @@ async function query(url: string, init: RequestInit) {
         ...init,
         signal: AbortSignal.timeout(15000),
       });
+      if (res.status >= 300 && res.status < 400)
+        throw Error("Unexpected redirect");
       const transient = [429, 502, 503, 504].includes(res.status);
       const json = transient ? null : await res.json();
       if (
@@ -204,7 +208,7 @@ export async function orders(
         method: "POST",
         cache: "no-store",
 
-        redirect: "error",
+        redirect: "manual",
         headers: {
           "X-Shopify-Access-Token": access,
           "Content-Type": "application/json",
