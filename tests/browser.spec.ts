@@ -1,5 +1,29 @@
 import { test, expect } from "@playwright/test";
 import Excel from "exceljs";
+test("Owner retains store and administration during Shopify outage", async ({
+  page,
+}) => {
+  let offline = true;
+  await page.route("**/api", (route) => {
+    const body = route.request().postDataJSON();
+    if (offline && body.action === "load" && body.settings === false)
+      return route.fulfill({
+        status: 400,
+        json: { error: "Shopify access is disabled for this store." },
+      });
+    return route.continue();
+  });
+  await page.goto("/dashboard");
+  await expect(page.getByText(/Orders are unavailable/)).toBeVisible();
+  await expect(page.locator('a[href="/security"]').first()).toBeVisible();
+  await expect(
+    page.locator('option[value="fixture.myshopify.com"]'),
+  ).toHaveCount(1);
+  await expect(page.locator("tbody tr")).toHaveCount(0);
+  offline = false;
+  await page.getByRole("button", { name: "Refresh orders" }).click();
+  await expect(page.locator("tbody tr")).toHaveCount(10);
+});
 test("dashboard selection, filters and workbook", async ({ page }) => {
   await page.goto("/dashboard");
   await expect(page.getByText("DEMO MODE")).toHaveCount(0);

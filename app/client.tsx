@@ -45,6 +45,7 @@ import type { EmployeeSummary } from "../lib/authz";
 import { Audit } from "./reports";
 import { recognize, mappingIssues } from "../lib/mapping";
 export type Data = Omit<State, "stores" | "staff" | "reviews"> & {
+  syncWarning?: string;
   staff?: EmployeeSummary[];
   reviewLog?: {
     shop: string;
@@ -144,7 +145,27 @@ async function call(action: string, params: object = {}) {
     return { download: true };
   }
   const json = await r.json();
-  if (!r.ok) throw Error(json.error);
+  if (!r.ok) {
+    const p = params as { page?: string; settings?: boolean };
+    if (
+      action === "load" &&
+      p.settings === false &&
+      (p.page === "orders" || p.page === "dashboard") &&
+      /^(Shopify |Reconnect with read_orders only\.)/.test(json.error)
+    ) {
+      // Request the same authorized workspace without fetching order data.
+      const fallback = await apiRequest({ ...params, action, settings: true });
+      const workspace = await fallback.json();
+      if (!fallback.ok) throw Error(workspace.error);
+      return {
+        ...workspace,
+        rows: [],
+        exportedIds: [],
+        syncWarning: json.error,
+      };
+    }
+    throw Error(json.error);
+  }
   return json;
 }
 function fields(e: FormEvent<HTMLFormElement>) {
@@ -242,10 +263,12 @@ export default function Client({
       set(fresh);
       bump((x) => x + 1);
       synced(
-        new Date().toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+        fresh.syncWarning
+          ? ""
+          : new Date().toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
       );
       if (action !== "load")
         msg(res.download ? "Workbook downloaded." : "Changes saved.");
@@ -490,7 +513,7 @@ export default function Client({
             </select>
             <ChevronDown />
           </div>
-          {d?.shop && d.stores.length > 0 && (
+          {d?.shop && !d.syncWarning && d.stores.length > 0 && (
             <span className="connected">
               <i />
               {demo ? "Demo store" : "Connected"}
@@ -552,18 +575,24 @@ export default function Client({
             </>
           ) : (
             <>
-              {["orders", "dashboard", "history"].includes(page) && (
-                <Orders
-                  key={
-                    d.id +
-                    d.shop +
-                    d.version +
-                    (d.preview || "") +
-                    ":" +
-                    revision
-                  }
-                  {...{ d, run, busy, page }}
-                />
+              {d.syncWarning && ["orders", "dashboard"].includes(page) ? (
+                <section className="card pad" role="alert">
+                  {d.syncWarning} Orders are unavailable until refresh succeeds.
+                </section>
+              ) : (
+                ["orders", "dashboard", "history"].includes(page) && (
+                  <Orders
+                    key={
+                      d.id +
+                      d.shop +
+                      d.version +
+                      (d.preview || "") +
+                      ":" +
+                      revision
+                    }
+                    {...{ d, run, busy, page }}
+                  />
+                )
               )}
               {page === "stores" && (
                 <section className="card pad">
