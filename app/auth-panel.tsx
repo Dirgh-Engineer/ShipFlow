@@ -1,7 +1,7 @@
 "use client";
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import Image from "next/image";
+import { useEffect } from "react";
 import { ShieldCheck, KeyRound, UserPlus } from "lucide-react";
 import type { EmployeeSummary } from "../lib/authz";
 import { Button } from "./button";
@@ -10,68 +10,15 @@ type Result = {
   url?: string;
   message?: string;
   error?: string;
-  mfa?: boolean;
-  qr?: string;
-  recovery?: boolean;
+  invitation?: string;
 };
-function askForCode() {
-  return new Promise<string>((resolve, reject) => {
-    const dialog = document.createElement("dialog"),
-      form = document.createElement("form"),
-      heading = document.createElement("h2"),
-      label = document.createElement("label"),
-      input = document.createElement("input"),
-      submit = document.createElement("button"),
-      cancel = document.createElement("button");
-    dialog.setAttribute("aria-label", "Verify sensitive action");
-    heading.textContent = "Confirm your identity";
-    label.textContent = "Current authenticator code";
-    input.autocomplete = "one-time-code";
-    input.required = true;
-    input.inputMode = "numeric";
-    input.pattern = "[0-9]{6}";
-    input.maxLength = 6;
-    input.autofocus = true;
-    label.append(input);
-    submit.textContent = "Verify and continue";
-    submit.className = "btn bg-blue-600 text-white rounded-lg font-semibold";
-    cancel.type = "button";
-    cancel.textContent = "Cancel";
-    cancel.className = "link";
-    cancel.onclick = () => dialog.close();
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      dialog.close("verify");
-    };
-    dialog.onclose = () => {
-      const value = input.value;
-      input.value = "";
-      dialog.remove();
-      if (dialog.returnValue === "verify") resolve(value);
-      else reject(Error("Verification cancelled. No changes made."));
-    };
-    form.append(heading, label, submit, cancel);
-    dialog.append(form);
-    document.body.append(dialog);
-    dialog.showModal();
-  });
-}
 export async function apiRequest(body: object) {
-  const send = (payload: object) =>
-    fetch("/api", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      cache: "no-store",
-      body: JSON.stringify(payload),
-    });
-  const response = await send(body);
-  // Only retry an explicit precondition failure, never an uncertain write.
-  if (
-    response.status === 428 &&
-    (await response.clone().json()).requireMfa === true
-  )
-    return send({ ...body, stepCode: await askForCode() });
-  return response;
+  return fetch("/api", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify(body),
+  });
 }
 async function request(body: object) {
   const response = await apiRequest(body);
@@ -109,176 +56,127 @@ function PasswordField() {
 export function AuthPanel({ page }: { page: string }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [pending, setPending] = useState<Result>(),
-    [sent, setSent] = useState(false);
+    [message, setMessage] = useState(""),
+    [grant, setGrant] = useState<{
+      org?: string;
+      invitation?: string;
+      code?: string;
+    }>({});
   const invite = page === "register",
     forgot = page === "forgot";
-  const action = pending
-    ? "mfa"
-    : invite
-      ? "activate"
-      : forgot
-        ? sent
-          ? "recover"
-          : "forgot"
-        : "login";
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const url = new URL(location.href);
+      if (invite && url.hash) {
+        const params = new URLSearchParams(url.hash.slice(1));
+        setGrant({
+          org: params.get("org") ?? "",
+          invitation: params.get("invitation") ?? "",
+        });
+        history.replaceState(history.state, "", url.pathname);
+      } else if (forgot && url.searchParams.has("code")) {
+        setGrant({ code: url.searchParams.get("code") ?? "" });
+        history.replaceState(history.state, "", url.pathname);
+      } else if (forgot && (url.hash || url.searchParams.has("error"))) {
+        setError("This link is invalid or expired. Request a new one.");
+        history.replaceState(history.state, "", url.pathname);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [invite, forgot]);
+  const action = invite
+    ? "activate"
+    : forgot
+      ? grant.code
+        ? "recover"
+        : "forgot"
+      : "login";
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
+    setMessage("");
     setError("");
+    const fields = new FormData(e.currentTarget);
     try {
-      const fields = new FormData(e.currentTarget);
-      const r = await request({
+      const result = await request({
         action,
-        ...Object.fromEntries(fields),
+        ...grant,
+        email: fields.has("email")
+          ? String(fields.get("email")).trim()
+          : undefined,
+        password: fields.get("password") ?? undefined,
         remember: action === "login" && fields.has("remember"),
       });
-      if (r.mfa) setPending(r);
-      else if (action === "forgot") setSent(true);
+      if (result.message) setMessage(result.message);
     } catch (err) {
       setError(fallback(err));
     } finally {
       setBusy(false);
     }
   }
+  if (invite && (!grant.invitation || !grant.org))
+    return (
+      <>
+        <p>Open your private invitation link to create a password.</p>
+        <Link href="/login">Back to sign in</Link>
+      </>
+    );
   return (
-    <form key={action} onSubmit={submit} aria-busy={busy}>
-      {pending ? (
+    <form method="post" action="/api" onSubmit={submit} aria-busy={busy}>
+      {(action === "login" || action === "forgot") && (
+        <label>
+          Work email
+          <input type="email" name="email" autoComplete="username" required />
+        </label>
+      )}
+      {action === "login" && (
         <>
-          <h3 className="flex items-center gap-2">
-            <ShieldCheck size={18} />
-            Authenticator verification
-          </h3>
-          {pending.qr ? (
-            <>
-              <p>
-                Scan this private code with your authenticator app. Keep the
-                image confidential.
-              </p>
-              <Image
-                unoptimized
-                src={pending.qr}
-                width={210}
-                height={210}
-                alt="Scan once to enroll your authenticator"
-                className="mx-auto"
-              />
-            </>
-          ) : (
-            <p>Enter the current code from your authenticator app.</p>
-          )}
           <label>
-            Authenticator code
+            Password
             <input
+              type="password"
+              name="password"
+              autoComplete="current-password"
+              maxLength={128}
               required
-              name="code"
-              autoComplete="one-time-code"
-              inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
             />
           </label>
-          {pending.recovery && <PasswordField />}
-          <p>This sign-in expires in five minutes.</p>
-        </>
-      ) : (
-        <>
-          {invite && (
-            <p>
-              Only invited staff can activate an account. Enter the code sent to
-              your approved work email.
-            </p>
-          )}
-          {sent && (
-            <p role="status">
-              If your account is eligible, a recovery code will arrive by email.
-              Enter the same work email and the code.
-            </p>
-          )}
-          <label>
-            Work email
-            <input required name="email" type="email" autoComplete="username" />
+          <label className="remember-choice">
+            <input type="checkbox" name="remember" /> Remember me for up to 30
+            days
           </label>
-          {(invite || sent) && (
-            <label>
-              Email code
-              <input
-                required
-                name="code"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                pattern="[0-9]{6,10}"
-                maxLength={10}
-              />
-            </label>
-          )}
-          {invite ? (
-            <PasswordField />
-          ) : (
-            !forgot && (
-              <label>
-                Password
-                <input
-                  required
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  minLength={15}
-                  maxLength={128}
-                />
-              </label>
-            )
-          )}
-          {action === "login" && (
-            <label className="remember-choice">
-              <input type="checkbox" name="remember" /> Remember me on this
-              device for up to 30 days
-            </label>
-          )}
         </>
       )}
+      {(action === "activate" || action === "recover") && <PasswordField />}
+      {action === "forgot" && (
+        <p>Open the reset link in this browser on this device.</p>
+      )}
       {error && (
-        <p role="alert" className="text-red-700">
+        <p role="alert" className="notice">
           {error}
         </p>
       )}
+      {message && <p role="status">{message}</p>}
       <Button disabled={busy}>
         {busy
-          ? "Verifying…"
-          : pending
-            ? pending.recovery
-              ? "Reset password"
-              : "Verify and sign in"
-            : invite
-              ? "Activate invitation"
-              : forgot
-                ? sent
-                  ? "Verify email"
-                  : "Send recovery code"
-                : "Sign in"}
+          ? "Please wait…"
+          : action === "login"
+            ? "Sign in"
+            : action === "activate"
+              ? "Create password"
+              : action === "forgot"
+                ? "Send reset link"
+                : "Reset password"}
       </Button>
-      {pending ? (
-        <Button
-          variant="outline"
-          type="button"
-          onClick={() => {
-            setPending(undefined);
-            setError("");
-            setSent(false);
-          }}
-        >
-          Start over
-        </Button>
-      ) : page === "login" ? (
-        <>
-          <Link href="/forgot" prefetch={false}>
-            Forgot password?
-          </Link>
-          <Link href="/register" prefetch={false}>
-            Activate an invitation
-          </Link>
-        </>
+      {action === "login" ? (
+        <Link href="/forgot" prefetch={false}>
+          Forgot password?
+        </Link>
       ) : (
         <Link href="/login" prefetch={false}>
           Back to sign in
@@ -287,7 +185,6 @@ export function AuthPanel({ page }: { page: string }) {
     </form>
   );
 }
-
 export function SecurityPanel() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -313,17 +210,14 @@ export function SecurityPanel() {
         Sign-in protection
       </h2>
       <p>
-        Authenticator verification is required. Sessions last up to 30 days.
-        Choose Remember me only on a trusted device. Sensitive changes require a
-        code verified within the last five minutes. If you lose your
-        authenticator or suspect account misuse, report it to the workspace
-        owner immediately.
+        Use Remember me only on a trusted device. Sessions expire after 30 days.
+        Report suspected account misuse to your workspace owner.
       </p>
       <h3 className="flex items-center gap-2">
         <KeyRound size={17} />
         Change your password
       </h3>
-      <form onSubmit={submit}>
+      <form method="post" action="/api" onSubmit={submit}>
         <PasswordField />
         <p>Changing your password signs you out on all devices.</p>
         {error && <p role="alert">{error}</p>}
@@ -350,6 +244,8 @@ function localDate(s: string) {
     : "Unavailable";
 }
 function StaffForm({ d, record }: { d: Directory; record?: EmployeeSummary }) {
+  const [invitation, setInvitation] = useState(""),
+    [copied, setCopied] = useState(false);
   const [role, setRole] = useState(
     record?.role === "Administrator" ? "Administrator" : "Shipping employee",
   );
@@ -379,7 +275,7 @@ function StaffForm({ d, record }: { d: Directory; record?: EmployeeSummary }) {
     setBusy(true);
     setError("");
     try {
-      await request({
+      const result = await request({
         action: "member",
         org: d.id,
         version: d.version,
@@ -387,14 +283,59 @@ function StaffForm({ d, record }: { d: Directory; record?: EmployeeSummary }) {
         assigned: fields.getAll("stores"),
         fields: { Name: fields.get("name"), Role: role, Operation: operation },
       });
+      if (result.invitation) {
+        setInvitation(result.invitation);
+        setBusy(false);
+        return;
+      }
       location.reload();
     } catch (err) {
       setError(fallback(err));
       setBusy(false);
     }
   }
+  if (invitation)
+    return (
+      <section className="grid gap-3" aria-label="Private invitation">
+        <p role="status">
+          Share only with the intended employee. This link works once and
+          expires within one hour.
+        </p>
+        <label>
+          Invitation link
+          <input
+            readOnly
+            value={invitation}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(invitation);
+                setCopied(true);
+              } catch {
+                setError("Select the invitation link and copy it manually.");
+              }
+            }}
+          >
+            {copied ? "Copied" : "Copy invitation link"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => location.reload()}
+          >
+            Done
+          </Button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+      </section>
+    );
   return (
-    <form onSubmit={handle} aria-busy={busy}>
+    <form method="post" action="/api" onSubmit={handle} aria-busy={busy}>
       <div className="gridform">
         <label>
           Employee name
@@ -461,17 +402,15 @@ function StaffForm({ d, record }: { d: Directory; record?: EmployeeSummary }) {
       <div className="flex flex-wrap gap-2">
         {!record && (
           <Button disabled={busy} value="Invite">
-            Send invitation
+            Generate invitation link
           </Button>
         )}
-        {record?.status === "Pending" && (
+        {(record?.status === "Pending" || record?.status === "Revoked") && (
           <Button disabled={busy} value="Resend">
-            Resend invitation
+            Regenerate invitation
           </Button>
         )}
-        {(!record ||
-          record.status === "Unassigned" ||
-          record.status === "Pending") && (
+        {(!record || record.status === "Unassigned") && (
           <Button variant="outline" disabled={busy} value="Assign">
             Authorize verified account
           </Button>
@@ -491,22 +430,31 @@ function StaffForm({ d, record }: { d: Directory; record?: EmployeeSummary }) {
             </Button>
           </>
         )}
+        {record?.status === "Pending" && (
+          <Button
+            disabled={busy}
+            value="Cancel"
+            formNoValidate
+            variant="outline"
+          >
+            Revoke invitation
+          </Button>
+        )}
         {record?.status === "Inactive" && (
           <Button disabled={busy} value="Reactivate">
             Reactivate
           </Button>
         )}
-        {record &&
-          (record.status === "Active" || record.status === "Pending") && (
-            <Button
-              disabled={busy}
-              value="Deactivate"
-              formNoValidate
-              variant="outline"
-            >
-              Deactivate
-            </Button>
-          )}
+        {record && record.status === "Active" && (
+          <Button
+            disabled={busy}
+            value="Deactivate"
+            formNoValidate
+            variant="outline"
+          >
+            Deactivate
+          </Button>
+        )}
       </div>
     </form>
   );
@@ -521,16 +469,13 @@ export function StaffManager({ d }: { d: Directory }) {
         Invite an employee
       </h2>
       <p>
-        Send an invitation to a new staff member or authorize an existing
-        verified account. Confirm their identity and Cloudflare Access allowlist
-        entry first.
+        Generate a private link, copy it and send it directly to the employee.
+        An existing verified account can be assigned instead.
       </p>
       <StaffForm d={d} />
       <h2 className="mt-6">Workspace access</h2>
       <p>
-        Times use Vancouver time. Last sign-in records the Supabase primary
-        sign-in and does not establish successful MFA. Permission changes
-        require a fresh sign-in.
+        Times use Vancouver time. Permission changes require a fresh sign-in.
       </p>
       {d.staff
         ?.filter(
@@ -542,6 +487,12 @@ export function StaffManager({ d }: { d: Directory }) {
               {record.name || record.email} ·{" "}
               {record.role === "Shipping employee" ? "Employee" : record.role} ·{" "}
               {record.status}
+              {record.acceptedAt &&
+                " · Invitation accepted " + localDate(record.acceptedAt)}
+              {record.status === "Pending" && record.expiresAt
+                ? " · Expires " +
+                  localDate(new Date(record.expiresAt).toISOString())
+                : ""}
             </summary>
             <p>
               {record.email} · Created {localDate(record.created)} · Last

@@ -280,9 +280,9 @@ test("allowlist accepts both exact store domains and forbids suffix spoofing", a
 });
 test.each([
   ["Shipping employee", 0],
-  ["Administrator", 301000],
+  ["Unknown", 301000],
 ] as const)(
-  "OAuth callback denied for %s with insufficient authority or stale MFA",
+  "OAuth callback denied for %s with insufficient authority",
   async (role, age) => {
     fake.role = role;
     fake.age = age;

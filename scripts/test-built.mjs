@@ -1,4 +1,5 @@
 // Run the built UI on loopback. The test adapter only forwards UI GETs.
+import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,7 +19,7 @@ const env = {
   SUPABASE_PUBLISHABLE_KEY: "",
   SHOPIFY_CLIENT_ID: "",
   SHOPIFY_CLIENT_SECRET: "",
-  TOKEN_KEY: "",
+  TOKEN_KEY: randomBytes(32).toString("base64"),
   NEXT_TELEMETRY_DISABLED: "1",
 };
 const server = spawn(
@@ -37,7 +38,14 @@ try {
   const suite = spawn(
     process.execPath,
     ["node_modules/@playwright/test/cli.js", "test", "--reporter=line"],
-    { env: { ...process.env, SHIPFLOW_UI_PORT: port }, stdio: "inherit" },
+    {
+      env: {
+        ...process.env,
+        SHIPFLOW_UI_PORT: port,
+        SHIPFLOW_TEST_KEY: env.TOKEN_KEY,
+      },
+      stdio: "inherit",
+    },
   );
   const [code] = await once(suite, "exit");
   process.exitCode = code ?? 1;

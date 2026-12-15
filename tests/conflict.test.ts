@@ -38,7 +38,7 @@ vi.mock("next/headers", () => ({
                 verifiedAt: Date.now(),
                 remember: false,
               },
-              "shipflow-session-v2",
+              "shipflow-session-v3",
             ),
           }
         : undefined,

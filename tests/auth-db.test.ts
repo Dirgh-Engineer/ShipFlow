@@ -92,6 +92,33 @@ test("003 enforces role permissions, AAL2, active sessions and retry limits", as
       );
       expect((await active()).rows).toEqual([{ ok }]);
     }
+    await db.exec("reset role");
+    const passwordOnly = readFileSync(
+      "supabase/migrations/006_password_access.sql",
+      "utf8",
+    );
+    await db.exec(passwordOnly);
+    await db.exec(passwordOnly);
+    expect(
+      (
+        await db.query<{ result: string }>(
+          readFileSync("supabase/verify_security.sql", "utf8"),
+        )
+      ).rows.map((r) => r.result),
+    ).toEqual(Array(8).fill("PASS"));
+    for (const role of ["anon", "authenticated"]) {
+      await db.exec("set role " + role);
+      await expect(
+        db.query("select * from public.memberships"),
+      ).rejects.toThrow();
+      await expect(active()).rejects.toThrow();
+      await db.exec("reset role");
+    }
+    await db.exec("set role service_role");
+    expect(
+      (await db.query("select * from public.memberships")).rows,
+    ).toHaveLength(1);
+    expect((await active()).rows).toEqual([{ ok: true }]);
     await db.exec("reset role;delete from auth.sessions;set role service_role");
     expect((await active()).rows).toEqual([{ ok: false }]);
   } finally {

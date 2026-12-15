@@ -205,8 +205,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
-test("stale MFA blocks writes, staff, Shopify authorization and historical exports before side effects", async () => {
-  subject.age = 301000;
+test("employee permissions block writes, staff, Shopify authorization and historical exports before side effects", async () => {
+  subject.role = "Shipping employee";
   for (const action of [
     "connect",
     "disconnect",
@@ -216,7 +216,6 @@ test("stale MFA blocks writes, staff, Shopify authorization and historical expor
     "package",
     "template",
     "review",
-    "password",
     "export",
   ]) {
     const r = await post({
@@ -224,11 +223,12 @@ test("stale MFA blocks writes, staff, Shopify authorization and historical expor
       password: "!Aa8" + randomUUID(),
       batch: action === "export" ? batch : undefined,
     });
-    expect(r.status).toBe(428);
-    expect(await r.json()).toEqual({ requireMfa: true });
+    expect(r.status).toBe(400);
   }
   expect(subject.save).not.toHaveBeenCalled();
   expect(fetcher).not.toHaveBeenCalled();
+  expect((await post({ action: "load", page: "history" })).status).toBe(400);
+  subject.role = "Owner";
   expect((await post({ action: "load", page: "history" })).status).toBe(200);
 });
 test("password and transport boundaries", async () => {
@@ -423,7 +423,7 @@ test("expired history cannot unlock exports, even on a crafted request", async (
   expect(query).toMatch(/^query SelectedOrders/);
   expect(query).not.toMatch(/mutation|\bemail\b/i);
 });
-test("administrator may start read-only OAuth and disconnect a store with fresh MFA only", async () => {
+test("administrator may start read-only OAuth and disconnect a store with administrator rights", async () => {
   subject.role = "Administrator";
   vi.stubEnv("SHOPIFY_CLIENT_ID", randomUUID());
   const uri = new URL((await (await post({ action: "connect" })).json()).url);
@@ -433,10 +433,6 @@ test("administrator may start read-only OAuth and disconnect a store with fresh 
     (await post({ action: "connect", shop: "other.myshopify.com" })).status,
   ).toBe(400);
   subject.age = 300001;
-  for (const action of ["connect", "disconnect", "member"])
-    expect((await post({ action })).status).toBe(428);
-  expect(s.stores[shop]).toBeTruthy();
-  subject.age = 0;
   const response = await post({ action: "disconnect" });
   expect(response.status).toBe(200);
   expect(s.stores[shop]).toBeUndefined();

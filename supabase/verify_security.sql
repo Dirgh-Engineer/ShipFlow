@@ -22,8 +22,10 @@ with expected (name) as (
   from expected e left join pg_class c on c.relname=e.name and c.relnamespace='public'::regnamespace and c.relkind='r'
 )
 select name,case when rls and not anonymous_grant and not authenticated_write
-  and (case when name='memberships' then authenticated_read and own_read=1
-    and policies=1+mfa_read and mfa_read=case when staff_installed then 1 else 0 end
+  and (case when name='memberships' then own_read=1 and policies=1+mfa_read
+    and ((authenticated_read and mfa_read=case when staff_installed then 1 else 0 end)
+      or (not authenticated_read and staff_installed and mfa_read=0
+        and has_table_privilege('service_role','public.memberships','select')))
     else not authenticated_read and policies=0 end)
   then 'PASS' else 'REVIEW' end as result,rls,anonymous_grant,authenticated_read,authenticated_write,policies
 from flags order by name;

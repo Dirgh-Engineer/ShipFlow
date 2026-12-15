@@ -6,9 +6,12 @@ export type StaffRecord = {
   name: string;
   role: StaffRole;
   stores: string[];
-  status: "Pending" | "Active" | "Inactive";
+  status: "Pending" | "Active" | "Inactive" | "Revoked";
   created: string;
   revokedAt: number;
+  inviteDigest?: string;
+  expiresAt?: number;
+  acceptedAt?: string;
 };
 export type StaffState = { staff?: Record<string, StaffRecord> };
 export type EmployeeSummary = {
@@ -19,6 +22,8 @@ export type EmployeeSummary = {
   status: string;
   created: string;
   lastLogin: string;
+  expiresAt?: number;
+  acceptedAt?: string;
 };
 export function authorizedStores(s: State, role: string, email: string) {
   const connected = Object.keys(s.stores);

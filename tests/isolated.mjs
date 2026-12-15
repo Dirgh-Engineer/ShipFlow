@@ -14,7 +14,8 @@ const dir = mkdtempSync(".next/qa-"),
 Object.assign(process.env, {
   APP_URL: base,
   SHOPIFY_ALLOWED_SHOP: shop + "," + second,
-  TOKEN_KEY: randomBytes(32).toString("base64"),
+  TOKEN_KEY:
+    process.env.SHIPFLOW_TEST_KEY || randomBytes(32).toString("base64"),
   SHIPFLOW_DEMO: "false",
 });
 for (const file of [
@@ -130,6 +131,25 @@ http
           host: "127.0.0.1",
           port: Number(process.env.SHIPFLOW_UI_PORT || 3000),
           path: req.url,
+          headers:
+            /^\/(dashboard|orders|history|stores|templates|packages|senders|employees|audit|security|account|privacy|terms)(?:[?\/]|$)/.test(
+              req.url,
+            )
+              ? {
+                  cookie:
+                    "sessionGuard=" +
+                    api.seal(
+                      {
+                        start: Date.now(),
+                        remember: false,
+                        uid: randomUUID(),
+                        sid: randomUUID(),
+                        email: "qa@example.invalid",
+                      },
+                      "shipflow-session-v3",
+                    ),
+                }
+              : {},
         },
         (r) => {
           res.writeHead(r.statusCode, r.headers);

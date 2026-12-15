@@ -68,24 +68,16 @@ const provider = createServer(async (req, res) => {
   if (path === "/auth/v1/token") {
     if (url.searchParams.get("grant_type") === "password") {
       active = true;
-      return json(tokens("aal1"));
+      const session = tokens("aal1", 4);
+      expiry = session.expires_at * 1000;
+      return json(session);
     }
     if (!active || JSON.parse(body).refresh_token !== refresh)
       return json({ message: "Revoked" }, 400);
     rotations++;
-    return json(tokens("aal2"));
+    return json(tokens("aal1"));
   }
   if (path === "/auth/v1/user" && active) return json(user);
-  if (path.endsWith("/challenge"))
-    return json({
-      id: randomUUID(),
-      expires_at: Math.floor(Date.now() / 1000) + 60,
-    });
-  if (path.endsWith("/verify") && JSON.parse(body).code === "123456") {
-    const verified = tokens("aal2", 4);
-    expiry = verified.expires_at * 1000;
-    return json(verified);
-  }
   if (path === "/auth/v1/logout") {
     active = false;
     logouts++;
@@ -148,11 +140,6 @@ async function login(page, remember) {
   await expect(checkbox).not.toBeChecked();
   if (remember) await checkbox.check();
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.getByLabel("Authenticator code").fill("123456");
-  expect((await browser.cookies()).some((c) => c.name === "sessionGuard")).toBe(
-    false,
-  );
-  await page.getByRole("button", { name: "Verify and sign in" }).click();
   await page.waitForURL("**/dashboard");
   await expect(
     page.getByRole("button", { name: "Sign out" }).first(),
@@ -177,7 +164,68 @@ try {
       throw Error("Local app unavailable");
     if ((await fetch(origin + "/login").catch(() => null))?.ok) break;
   }
+  for (const path of ["/", "/login", "/forgot", "/register"]) {
+    const publicPage = await fetch(origin + path, { redirect: "manual" });
+    expect(publicPage.status).toBe(200);
+    expect(publicPage.headers.get("x-robots-tag")).toContain("noindex");
+    expect(publicPage.headers.get("cache-control")).toContain("no-store");
+    expect(await publicPage.text()).not.toContain(email);
+  }
+  for (const path of [
+    "/dashboard",
+    "/orders",
+    "/history",
+    "/employees",
+    "/settings",
+    "/account",
+    "/audit",
+    "/privacy",
+    "/stores",
+  ]) {
+    const denied = await fetch(origin + path, {
+      redirect: "manual",
+      headers: { cookie: "sessionGuard=invalid" },
+    });
+    expect([307, 308]).toContain(denied.status);
+    expect(new URL(denied.headers.get("location"), origin).pathname).toBe(
+      "/login",
+    );
+  }
+  for (const action of [
+    "load",
+    "export",
+    "member",
+    "connect",
+    "register",
+    "mfa",
+    "enroll",
+    "resume",
+  ]) {
+    const denied = await fetch(origin + "/api", {
+      method: "POST",
+      headers: {
+        origin,
+        "Content-Type": "application/json",
+        "x-shipflow-email": email,
+      },
+      body: JSON.stringify({ action }),
+    });
+    expect(denied.status).toBe(400);
+    expect(Object.keys(await denied.json())).toEqual(["error"]);
+  }
+  console.log(
+    "PASS anonymous page boundaries, no indexing, no registration and protected API",
+  );
   let page = await open();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(origin + "/");
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 800 });
   await login(page, true);
   await browser.close();
   await delay(Math.max(0, expiry - Date.now() + 300));

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   base,
@@ -11,13 +11,12 @@ import {
   fail,
   get,
   issueSession,
-  validateGuard,
   organizations,
-  requireIdentity,
+  requireWorkspace,
   throttle,
   workspace,
 } from "./session";
-import { seal, unseal } from "./shop";
+
 import { strongPassword, passwordHint, securityEvent } from "./privacy";
 import {
   canSignIn,
@@ -34,6 +33,8 @@ type AuthInput = {
   email?: string;
   password?: string;
   code?: string;
+  invitation?: string;
+  org?: string;
   fields: Fields;
   assigned?: string[];
   version?: number;
@@ -41,18 +42,8 @@ type AuthInput = {
 const denied =
   "Authentication failed. Check your sign-in details or contact the workspace owner.";
 const pendingKeys = ["pending", "pendingAccess", "pendingRefresh"];
-const challengeLife = 5 * 60;
-type Pending = {
-  uid: string;
-  sid: string;
-  email: string;
-  factor: string;
-  start: number;
-  remember: boolean;
-  recovery: boolean;
-  org: string;
-};
-const challengeBinding = "shipflow-challenge-v1";
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
 async function clear(keys: string[]) {
   for (const k of keys) await cookie(k, "", 0);
 }
@@ -96,7 +87,7 @@ export async function logout() {
 export async function changePassword(ctx: Context, password: string) {
   validatePassword(password);
   if (demo) fail("Unavailable in demo mode.");
-  await requireIdentity(ctx.email);
+  requireWorkspace();
   const { auth } = db(false);
   const result = await auth.setSession({
     access_token: await get("access"),
@@ -106,7 +97,7 @@ export async function changePassword(ctx: Context, password: string) {
     result.error ||
     result.data.user?.id !== ctx.s.identities[ctx.email] ||
     !result.data.session ||
-    claims(result.data.session.access_token).aal !== "aal2"
+    claims(result.data.session.access_token).sid !== ctx.guard?.sid
   )
     fail(denied);
   if ((await auth.updateUser({ password })).error)
@@ -129,32 +120,58 @@ export async function changePassword(ctx: Context, password: string) {
   await ctx.save("account password changed");
 }
 
-// Only called after the invite OTP has verified the exact Supabase identity.
-// User-editable metadata is a routing hint, never evidence of membership.
-async function activate(
-  org: string,
-  uid: string,
-  email: string,
-  prepare: () => Promise<void>,
-) {
+// The fragment never travels in an HTTP URL. Match the server-side digest
+// before redeeming the one-time Supabase grant. A stale revision cannot grant access.
+async function activate(input: AuthInput) {
+  const { org, invitation, password } = input;
+  validatePassword(password);
   if (
+    !org ||
     !z.uuid().safeParse(org).success ||
-    (process.env.SHIPFLOW_ORG_ID && process.env.SHIPFLOW_ORG_ID !== org)
+    (process.env.SHIPFLOW_ORG_ID && org !== process.env.SHIPFLOW_ORG_ID) ||
+    !invitation ||
+    !/^[a-zA-Z0-9_-]{32,256}$/.test(invitation)
   )
     fail(denied);
   const { state: s, revision } = await workspace(org);
-  const pending = s.staff?.[email];
+  const hash = digest(invitation);
+  const entry = Object.entries(s.staff ?? {}).find(
+    ([, v]) => v.inviteDigest === hash,
+  );
+  if (!entry) fail(denied);
+  const [email, pending] = entry;
   if (
-    !pending ||
     pending.status !== "Pending" ||
-    pending.uid !== uid ||
+    !(pending.expiresAt && pending.expiresAt > Date.now()) ||
     s.members[email] ||
     s.identities[email] ||
+    pending.uid === org ||
     !["Administrator", "Shipping employee"].includes(pending.role)
   )
     fail(denied);
-  await prepare();
+  await throttle(email, "auth");
+  const { auth } = db(false);
+  const verified = await auth.verifyOtp({
+    token_hash: invitation,
+    type: "invite",
+  });
+  if (verified.error || !verified.data.session) fail(denied);
+  const current = await auth.getUser(verified.data.session.access_token);
+  const uid = pending.uid;
+  if (
+    current.error ||
+    !current.data.user?.email_confirmed_at ||
+    current.data.user.id !== uid ||
+    current.data.user.email?.toLowerCase() !== email
+  )
+    fail(denied);
+  if ((await auth.updateUser({ password })).error)
+    fail("Password setup failed. Contact your administrator.");
+  if ((await auth.signOut({ scope: "global" })).error) fail(denied);
+  delete pending.inviteDigest;
+  delete pending.expiresAt;
   pending.status = "Active";
+  pending.acceptedAt = new Date().toISOString();
   s.identities[email] = uid;
   s.members[email] = pending.role;
   s.audit = [
@@ -186,140 +203,60 @@ async function workspaceAccess(
   if (!canSignIn(state, org, uid, email, start)) fail(denied);
   return org;
 }
-async function challenge(input: AuthInput) {
-  let pending: Pending;
-  try {
-    pending = unseal(await get("pending"), challengeBinding);
-  } catch {
-    fail(denied);
+export async function authenticate(input: AuthInput) {
+  if (demo) fail("Access is invitation only.");
+  requireWorkspace();
+  const { action, email, password, code } = input;
+  if (action === "activate") {
+    await activate(input);
+    return { url: "/login" };
   }
-  const { start, sid, uid, factor, email, org, recovery } = pending;
-  if (
-    !Number.isFinite(start) ||
-    Date.now() < start ||
-    Date.now() - start > challengeLife * 1000 ||
-    !/^\d{6}$/.test(input.code || "")
-  )
-    fail(denied);
-  await requireIdentity(email);
-  await throttle(email, "auth");
-  const { auth } = db(false);
-  const session = await auth.setSession({
-    access_token: await get("pendingAccess"),
-    refresh_token: await get("pendingRefresh"),
-  });
-  if (
-    !session.data.session ||
-    session.data.user?.id !== uid ||
-    claims(session.data.session.access_token).sid !== sid
-  )
-    fail(denied);
-  await workspaceAccess(uid, email, start, org);
-  if (recovery) validatePassword(input.password);
-  // An abandoned first-factor enrollment must not become a spare factor after
-  // another tab has finished enrolling the account.
-  const factors = await auth.mfa.listFactors();
-  if (
-    factors.error ||
-    !factors.data ||
-    (factors.data.all.some((f) => f.status === "verified") &&
-      !factors.data.totp.some(
-        (f) => f.status === "verified" && f.id === factor,
-      ))
-  )
-    fail(denied);
-  const result = await auth.mfa.challengeAndVerify({
-    factorId: factor,
-    code: input.code!,
-  });
-  if (result.error || !result.data)
-    fail("Code rejected. Try a current authenticator code or restart sign-in.");
-  const { access_token: access, refresh_token: refresh } = result.data;
-  const current = await auth.getUser(access);
-  const user = current.data.user;
-  if (
-    current.error ||
-    !user?.email_confirmed_at ||
-    user.id !== uid ||
-    user.email?.toLowerCase() !== email ||
-    !user.factors?.some(
-      (f) =>
-        f.id === factor && f.status === "verified" && f.factor_type === "totp",
-    )
-  )
-    fail(denied);
-  const verified = claims(access);
-  if (verified.aal !== "aal2" || verified.sid !== sid) fail(denied);
-  if (cloud) {
-    const active = await db().rpc("shipflow_session", { staff_id: uid, sid });
-    if (active.error || active.data !== true) fail(denied);
+  if (action === "forgot") {
+    if (!email) fail(denied);
+    await throttle(email, "auth");
+    const { auth } = db(false, true);
+    const result = await auth.resetPasswordForEmail(email, {
+      redirectTo: base + "/forgot",
+    });
+    if (result.error) securityEvent("auth.failed");
+    return {
+      message:
+        "If your account is eligible, check your email for a password reset link.",
+    };
   }
-  await clear(pendingKeys);
-  if (recovery) {
-    validatePassword(input.password);
-    if ((await auth.updateUser({ password: input.password })).error)
-      fail("Reset could not be completed. Request a new code.");
+  if (action === "recover") {
+    validatePassword(password);
+    if (!code || !(await get("verifier"))) fail(denied);
+    const { auth } = db(false, true);
+    const result = await auth.exchangeCodeForSession(code);
+    if (result.error || !result.data.session) fail(denied);
+    const current = await auth.getUser(result.data.session.access_token);
+    const user = current.data.user;
+    if (current.error || !user?.email_confirmed_at || !user.email) fail(denied);
+    await workspaceAccess(user.id, user.email.toLowerCase(), Date.now());
+    if ((await auth.updateUser({ password })).error)
+      fail("Password reset failed. Request a new link.");
     await clear([
+      ...pendingKeys,
       "access",
       "refresh",
       "sessionGuard",
       "tenant",
       "shop",
       "oauth",
+      "verifier",
     ]);
     if ((await auth.signOut({ scope: "global" })).error)
       fail("Password changed. Ask the owner to confirm session revocation.");
     return { url: "/login" };
   }
-  await issueSession(
-    {
-      sid,
-      uid,
-      email,
-      start,
-      factor,
-      remember: pending.remember === true,
-      verifiedAt: Date.now(),
-    },
-    access,
-    refresh,
-    org,
-  );
-  await clear(["shop", "oauth"]);
-  return { url: "/dashboard" };
-}
-export async function authenticate(input: AuthInput) {
-  if (demo || input.action === "register" || input.action === "enroll")
-    fail("Access is invitation only.");
-  if (input.action === "mfa") return challenge(input);
-  const { email, password, code, action } = input;
-  if (!email) fail(denied);
-  await requireIdentity(email);
+  if (action !== "login" || !email || !password) fail(denied);
   await throttle(email, "auth");
-  const { auth } = db(false);
-  if (action === "forgot") {
-    await auth.resetPasswordForEmail(email, { redirectTo: base + "/forgot" });
-    return {
-      message:
-        "If your account is eligible, a recovery code will arrive by email.",
-    };
-  }
-  if (!["login", "recover", "activate"].includes(action)) fail(denied);
-  if (action === "activate") validatePassword(password);
-  if (action === "login" && (!password || !strongPassword(password)))
-    fail(denied);
-  if (action !== "login" && !/^\d{6,10}$/.test(code ?? "")) fail(denied);
   const start = Date.now();
-  const signin =
-    action === "login"
-      ? await auth.signInWithPassword({ email, password: password! })
-      : await auth.verifyOtp({
-          email,
-          token: code!,
-          type: action === "activate" ? "invite" : "recovery",
-        });
-  if (signin.error || !signin.data.session) fail(denied);
-  const session = signin.data.session;
+  const { auth } = db(false);
+  const result = await auth.signInWithPassword({ email, password });
+  const session = result.data.session;
+  if (result.error || !session) fail(denied);
   const current = await auth.getUser(session.access_token);
   const user = current.data.user;
   if (
@@ -328,119 +265,21 @@ export async function authenticate(input: AuthInput) {
     user.email?.toLowerCase() !== email
   )
     fail(denied);
-  const uid = user.id;
-  if (action === "activate") {
-    await activate(
-      String(user.user_metadata?.shipflow_org ?? ""),
-      uid,
-      email,
-      async () => {
-        if ((await auth.updateUser({ password: password! })).error)
-          fail("Password setup failed. Contact the workspace owner.");
-      },
-    );
+  const uid = user.id,
+    { sid } = claims(session.access_token);
+  if (cloud) {
+    const active = await db().rpc("shipflow_session", { staff_id: uid, sid });
+    if (active.error || active.data !== true) fail(denied);
   }
   const org = await workspaceAccess(uid, email, start);
-  const sid = claims(session.access_token).sid;
-  const factors = await auth.mfa.listFactors();
-  if (factors.error || !factors.data) fail(denied);
-  let factor = factors.data.totp.find((f) => f.status === "verified")?.id;
-  let qr: string | undefined;
-  if (!factor) {
-    if (factors.data.all.some((f) => f.status === "verified"))
-      fail("Contact the owner for TOTP enrollment assistance.");
-    // Supabase caps enrolled factors. Remove only abandoned, never-verified enrollment attempts made by this app.
-    for (const f of factors.data.all)
-      if (
-        f.status === "unverified" &&
-        f.factor_type === "totp" &&
-        f.friendly_name?.startsWith("ShipFlow ") &&
-        Date.now() - Date.parse(f.created_at) > challengeLife * 1000
-      )
-        await auth.mfa.unenroll({ factorId: f.id });
-    const enroll = await auth.mfa.enroll({
-      factorType: "totp",
-      friendlyName: "ShipFlow " + randomUUID().slice(0, 8),
-      issuer: "ShipFlow",
-    });
-    if (enroll.error || !enroll.data)
-      fail(
-        "Authenticator enrollment unavailable. Contact the workspace owner.",
-      );
-    factor = enroll.data.id;
-    const svg = enroll.data.totp.qr_code;
-    if (!svg.startsWith("data:image/svg+xml;utf-8,")) fail(denied);
-    qr =
-      "data:image/svg+xml;base64," +
-      Buffer.from(svg.slice(svg.indexOf(",") + 1)).toString("base64");
-  }
-  const pending: Pending = {
-    uid,
-    sid,
-    email,
-    start,
-    org,
-    factor,
-    remember: action === "login" && input.remember === true,
-    recovery: action === "recover",
-  };
-  await clear(["access", "refresh", "sessionGuard", "oauth", "tenant", "shop"]);
-  await cookie("pending", seal(pending, challengeBinding), challengeLife);
-  await cookie("pendingAccess", session.access_token, challengeLife);
-  await cookie("pendingRefresh", session.refresh_token, challengeLife);
-  return { mfa: true, qr, recovery: pending.recovery };
-}
-
-export function freshMfa(ctx: Context) {
-  const at = ctx.guard?.verifiedAt;
-  return !!at && at <= Date.now() && Date.now() - at < challengeLife * 1000;
-}
-
-// Only called after context() verifies identity, AAL2, membership and session.
-export async function reverify(ctx: Context, code: string) {
-  const g = ctx.guard;
-  if (!g || !/^\d{6}$/.test(code)) fail(denied);
-  await throttle(ctx.email, "auth");
-  const { auth } = db(false);
-  const { data } = await auth.setSession({
-    access_token: await get("access"),
-    refresh_token: await get("refresh"),
-  });
-  if (
-    !data.session ||
-    data.user?.id !== g.uid ||
-    claims(data.session.access_token).sid !== g.sid
-  )
-    fail(denied);
-  const result = await auth.mfa.challengeAndVerify({
-    factorId: g.factor,
-    code,
-  });
-  if (result.error || !result.data)
-    fail("Code rejected. Try a current authenticator code.");
-  const { access_token, refresh_token } = result.data;
-  const current = await auth.getUser(access_token);
-  if (current.error || !current.data.user?.email_confirmed_at) fail(denied);
-  const validated = validateGuard(
-    access_token,
-    await get("sessionGuard"),
-    current.data.user,
-  );
-  if (validated.sid !== g.sid || validated.uid !== g.uid) fail(denied);
-  if (cloud) {
-    const active = await db().rpc("shipflow_session", {
-      staff_id: g.uid,
-      sid: g.sid,
-    });
-    if (active.error || active.data !== true) fail("Sign in required");
-  }
-  await workspaceAccess(g.uid, g.email, g.start, ctx.id);
   await issueSession(
-    { ...g, verifiedAt: Date.now() },
-    access_token,
-    refresh_token,
-    ctx.id,
+    { uid, sid, email, start, remember: input.remember === true },
+    session.access_token,
+    session.refresh_token,
+    org,
   );
+  await clear([...pendingKeys, "shop", "oauth", "verifier"]);
+  return { url: "/dashboard" };
 }
 
 export async function manageMember(ctx: Context, a: AuthInput) {
@@ -461,6 +300,7 @@ export async function manageMember(ctx: Context, a: AuthInput) {
   if (
     ![
       "Invite",
+      "Cancel",
       "Resend",
       "Assign",
       "Update",
@@ -470,8 +310,19 @@ export async function manageMember(ctx: Context, a: AuthInput) {
     ].includes(task)
   )
     fail("Choose an employee action.");
+  if (task === "Cancel") {
+    if (previous?.status !== "Pending")
+      fail("Only pending invitations can be revoked.");
+    previous.status = "Revoked";
+    previous.revokedAt = Date.now();
+    delete previous.inviteDigest;
+    delete previous.expiresAt;
+    await ctx.save("revoked invitation " + email);
+    return { message: "Invitation revoked." };
+  }
   if (task === "Deactivate" || task === "Revoke") {
-    if (!previous) fail("Verify and assign this employee first.");
+    if (previous?.status !== "Active")
+      fail("Verify and assign this employee first.");
     previous.revokedAt = Date.now();
     if (task === "Deactivate") {
       previous.status = "Inactive";
@@ -502,24 +353,32 @@ export async function manageMember(ctx: Context, a: AuthInput) {
     created = previous?.created ?? new Date().toISOString();
   let status: StaffRecord["status"] = "Active";
   const service = db();
+  let grant: string | undefined;
   if (task === "Invite" || task === "Resend") {
-    if (task === "Resend" && previous?.status !== "Pending")
+    if (
+      task === "Resend" &&
+      previous?.status !== "Pending" &&
+      previous?.status !== "Revoked"
+    )
       fail("Only pending invitations may be resent.");
     if ((previous && task !== "Resend") || s.members[email])
       fail("An invitation or membership already exists.");
-    const invitation = await service.auth.admin.inviteUserByEmail(email, {
-      redirectTo: base + "/register",
-      data: { shipflow_org: ctx.id },
+    const invitation = await service.auth.admin.generateLink({
+      type: "invite",
+      email,
     });
     if (
       invitation.error ||
       !invitation.data.user ||
+      !invitation.data.properties?.hashed_token ||
+      invitation.data.user.email?.toLowerCase() !== email ||
       (previous && previous.uid !== invitation.data.user.id) ||
       invitation.data.user.email_confirmed_at
     )
       fail(
-        "Invitation failed. Check SMTP and whether this account is already verified.",
+        "Unable to generate an invitation. Check whether this email already has an account.",
       );
+    grant = invitation.data.properties.hashed_token;
     uid = invitation.data.user.id;
     if (!mayManageStaff(s, ctx.id, role, ctx.email, email, next, uid))
       fail("Protected account. Access denied.");
@@ -551,6 +410,10 @@ export async function manageMember(ctx: Context, a: AuthInput) {
     role: next,
     stores: next === "Shipping employee" ? stores : [],
     revokedAt: Date.now(),
+    ...(previous?.acceptedAt ? { acceptedAt: previous.acceptedAt } : {}),
+    ...(grant
+      ? { inviteDigest: digest(grant), expiresAt: Date.now() + 3600000 }
+      : {}),
   };
   await ctx.save(
     [
@@ -562,12 +425,16 @@ export async function manageMember(ctx: Context, a: AuthInput) {
       next === "Administrator" ? "all" : stores.join(","),
     ].join(" "),
   );
-  return {
-    message:
-      task === "Invite" || task === "Resend"
-        ? "Invitation sent."
-        : "Employee permissions saved. Sign-in required.",
-  };
+  if (grant)
+    return {
+      invitation:
+        base +
+        "/register#" +
+        new URLSearchParams({ org: ctx.id, invitation: grant }).toString(),
+      message:
+        "Copy this private invitation now. It expires in one hour or sooner if Supabase expires it.",
+    };
+  return { message: "Employee permissions saved. Sign-in required." };
 }
 
 export async function staffDirectory(ctx: Context): Promise<EmployeeSummary[]> {
@@ -601,6 +468,8 @@ export async function staffDirectory(ctx: Context): Promise<EmployeeSummary[]> {
               (s.members[email] === "Owner" ? "Active" : "Unassigned"),
             created: user?.created_at || x?.created || "",
             lastLogin: user?.last_sign_in_at || "",
+            expiresAt: x?.expiresAt,
+            acceptedAt: x?.acceptedAt,
           };
         }),
       )),

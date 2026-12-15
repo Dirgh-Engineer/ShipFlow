@@ -1,3 +1,5 @@
+> **Password-only release:** Follow [the current rollout plan](PASSWORD-ROLLOUT.md). Earlier Access, MFA, invitation, deployment and SQL directions below describe the previous release.
+
 # Current V1 release
 
 See [release gates and migration rollback](V1-RELEASE.md) for the current test results, Administrator permissions and private repository update. The following earlier assessment predates the session and permission releases.

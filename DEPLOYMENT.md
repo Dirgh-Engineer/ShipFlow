@@ -1,3 +1,5 @@
+> **Password-only release:** Follow [the current rollout plan](PASSWORD-ROLLOUT.md). Earlier Access, MFA, invitation, deployment and SQL directions below describe the previous release.
+
 # Private ShipFlow deployment
 
 **Production hold.** No infrastructure, subscription, repository, DNS record, Shopify version, production connection or hosted migration was changed by this procedure. An authorized release requires all gates below. The proposed hostname is `shipflow.smoke2snack.com`. Employees should need only a browser and an authenticator. The application and its TLS gateway run on cloud infrastructure. A Windows backup scheduler is an independent operation.

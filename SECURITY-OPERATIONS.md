@@ -1,3 +1,5 @@
+> **Password-only release:** Follow [the current rollout plan](PASSWORD-ROLLOUT.md). Earlier Access, MFA, invitation, deployment and SQL directions below describe the previous release.
+
 # ShipFlow security operations and incident response
 
 **Draft for owner approval · 14 December 2026**  

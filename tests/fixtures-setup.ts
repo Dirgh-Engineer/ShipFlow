@@ -9,6 +9,7 @@ export default async function setup() {
       SystemRoot: process.env.SystemRoot,
       TEMP: process.env.TEMP,
       TMP: process.env.TMP,
+      SHIPFLOW_TEST_KEY: process.env.SHIPFLOW_TEST_KEY,
       SHIPFLOW_UI_PORT: process.env.SHIPFLOW_UI_PORT,
     },
   });

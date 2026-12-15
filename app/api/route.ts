@@ -25,8 +25,6 @@ import {
 } from "../../lib/model";
 import {
   authenticate,
-  freshMfa,
-  reverify,
   manageMember,
   staffDirectory,
   changePassword,
@@ -66,20 +64,16 @@ const reply = (data: unknown) =>
 const schema = z.object({
   settings: z.boolean().optional(),
   remember: z.boolean().optional(),
-  stepCode: z
-    .string()
-    .regex(/^\d{6}$/)
-    .optional(),
+  invitation: z.string().max(256).optional(),
   action: z.enum([
     "mode",
     "resume",
-    "mfa",
-    "enroll",
+
     "activate",
     "review",
     "logout",
     "login",
-    "register",
+
     "forgot",
     "recover",
     "password",
@@ -104,7 +98,7 @@ const schema = z.object({
     .transform((x) => x.toLowerCase())
     .optional(),
   password: z.string().min(8).max(128).optional(),
-  code: z.string().optional(),
+  code: z.string().max(256).optional(),
 
   fields: z.record(z.string(), z.string().max(200)).default({}),
   index: z.number().int().nonnegative().default(0),
@@ -140,23 +134,13 @@ export async function POST(req: Request) {
       a.page ??
       (action === "member" ? "employees" : a.settings ? "settings" : "orders");
     if (
-      ["register", "password"].includes(action) &&
+      ["password", "activate", "recover"].includes(action) &&
       !strongPassword(password || "")
     )
       fail(passwordHint);
     if (action === "mode") return reply({ demo });
     if (action === "logout") return reply(await logout());
-    if (
-      [
-        "login",
-        "register",
-        "forgot",
-        "recover",
-        "mfa",
-        "enroll",
-        "activate",
-      ].includes(action)
-    )
+    if (["login", "forgot", "recover", "activate"].includes(action))
       return reply(await authenticate(a));
     const ctx = await context(a.org),
       { id, s, save, role } = ctx;
@@ -173,27 +157,6 @@ export async function POST(req: Request) {
       ctx.version() !== a.version
     )
       fail("Workspace changed. Refresh before continuing.");
-    const sensitive =
-      [
-        "password",
-        "member",
-        "connect",
-        "disconnect",
-        "defaults",
-        "sender",
-        "package",
-        "template",
-        "review",
-      ].includes(action) ||
-      (action === "export" && !!a.batch);
-    if (!demo && sensitive && !freshMfa(ctx)) {
-      if (!a.stepCode)
-        return NextResponse.json(
-          { requireMfa: true },
-          { status: 428, headers: { "Cache-Control": "no-store" } },
-        );
-      await reverify(ctx, a.stepCode);
-    }
     if (action === "password") {
       if (demo || !password) fail("Check password.");
       await changePassword(ctx, password);
@@ -538,9 +501,7 @@ export async function POST(req: Request) {
     });
   } catch (err) {
     if (attempted === "export") securityEvent("export.failed");
-    else if (
-      ["login", "forgot", "activate", "recover", "mfa"].includes(attempted)
-    )
+    else if (["login", "forgot", "activate", "recover"].includes(attempted))
       securityEvent("auth.failed");
     else if (
       err instanceof PublicError &&
@@ -560,7 +521,14 @@ export async function POST(req: Request) {
                 ? "Check the submitted fields and password requirements."
                 : error,
       },
-      { status: 400 },
+      {
+        status:
+          err instanceof PublicError &&
+          err.message.startsWith("Too many requests.")
+            ? 429
+            : 400,
+        headers: { "Cache-Control": "private, no-store" },
+      },
     );
   }
 }
@@ -573,7 +541,7 @@ export async function GET(req: Request) {
     );
     const ctx = await context();
     const { id, oauthBinding, s, role, save } = ctx;
-    if (!admin(role) || !freshMfa(ctx)) throw Error();
+    if (!admin(role)) throw Error();
     checkState(await get("oauth"), oauthBinding, shop, state);
     await cookie("oauth", "", 0);
     const existing = await db()

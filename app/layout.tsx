@@ -1,5 +1,6 @@
 import "./style.css";
 export const metadata = {
+  robots: { index: false, follow: false },
   title: "ShipFlow | Shipping workspace",
   description: "Prepare Shopify orders for carrier spreadsheets.",
 };

@@ -1,6 +1,6 @@
 # ShipFlow V1.0
 
-This release keeps one Owner per organization. Multiple Owners and staff onboarding are deferred to V1.1. Existing staff-management code is preserved.
+One existing Owner controls Administrator appointments. Staff onboarding requires the [password-only rollout](PASSWORD-ROLLOUT.md).
 
 Private shipping workspace for Smoke2Snack and SnackPlug. Release is on hold. See [production readiness](PRODUCTION-READINESS.md) for verification boundaries and required approvals.
 
@@ -25,7 +25,7 @@ In a second terminal run `npm.cmd run test:browser`. Tests run the interface thr
 
 ## Architecture
 
-Next.js App Router renders a role-aware React workspace. The same-origin POST API handles authenticated operations. GET /api completes owner-authorized Shopify OAuth. POST /api/webhooks validates raw signed deliveries. HTTPS deployments require Cloudflare Access identity verification and Supabase staff authentication with TOTP. Server-only code reads Supabase using scoped authorization and a private key. A revisioned organization snapshot commits settings, history and duplicate guards together. RLS and explicit grants deny direct business-data access. This design assumes modest internal workloads. Monitor snapshot size and write contention.
+Next.js App Router renders a role-aware React workspace. The same-origin POST API handles authenticated operations. GET /api completes owner-authorized Shopify OAuth. POST /api/webhooks validates raw signed deliveries. The password-only release uses Supabase email and password with server-verified membership and session revocation. See [rollout requirements](PASSWORD-ROLLOUT.md). Server-only code reads Supabase using scoped authorization and a private key. A revisioned organization snapshot commits settings, history and duplicate guards together. RLS and explicit grants deny direct business-data access. This design assumes modest internal workloads. Monitor snapshot size and write contention.
 
 Shopify GraphQL reads shipping fields on demand. Server-side eligibility checks precede ExcelJS workbook generation. Multi-store files are bundled in memory. History holds order references instead of workbook contents. Reporting uses Vancouver dates. No fulfillment mutation is required.
 

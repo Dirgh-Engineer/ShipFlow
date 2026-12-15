@@ -1,3 +1,5 @@
+> **Password-only release:** Follow [the current rollout plan](PASSWORD-ROLLOUT.md). Earlier Access, MFA, invitation, deployment and SQL directions below describe the previous release.
+
 # Local setup for the existing workspace
 
 1. Use the approved development project only. Keep APP_URL at http://localhost:3000 with no trailing slash. Leave SHIPFLOW_DEMO and SHIPFLOW_RETENTION_ENABLED false. Preserve the existing TOKEN_KEY. Never regenerate it over existing encrypted data.

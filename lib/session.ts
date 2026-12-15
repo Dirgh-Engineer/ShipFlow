@@ -1,4 +1,4 @@
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import { canSignIn } from "./authz";
 import { createClient } from "@supabase/supabase-js";
 import { initial, State, columns } from "./model";
@@ -86,8 +86,7 @@ const sessions = (g.sessions ??= new Map()),
 export async function limit(req: Request) {
   const k = createHash("sha256")
     .update(
-      (cloud && req.headers.get("x-shipflow-email")) ||
-        req.headers.get("cf-connecting-ip") ||
+      req.headers.get("cf-connecting-ip") ||
         req.headers.get("x-real-ip") ||
         req.headers.get("x-forwarded-for") ||
         "local",
@@ -115,11 +114,10 @@ export type Guard = {
   sid: string;
   email: string;
   start: number;
-  factor: string;
+
   remember: boolean;
-  verifiedAt: number;
 };
-const binding = "shipflow-session-v2";
+const binding = "shipflow-session-v3";
 function readGuard(value: string): Guard {
   try {
     const g: Guard = unseal(value, binding);
@@ -127,9 +125,7 @@ function readGuard(value: string): Guard {
     if (
       typeof g.remember === "boolean" &&
       Number.isSafeInteger(g.start) &&
-      Number.isSafeInteger(g.verifiedAt) &&
-      g.start <= g.verifiedAt &&
-      g.verifiedAt <= now &&
+      g.start <= now &&
       now - g.start < sessionSeconds * 1000
     )
       return g;
@@ -152,14 +148,17 @@ export async function issueSession(
   await cookie("refresh", refresh, age);
   await cookie("tenant", org, age);
 }
-export async function requireIdentity(email: string) {
-  if (
-    cloud &&
-    (!process.env.SHIPFLOW_ORG_ID ||
-      (await headers()).get("x-shipflow-email")?.toLowerCase() !==
-        email.toLowerCase())
-  )
-    fail("Access denied");
+export function requireWorkspace() {
+  if (cloud && !process.env.SHIPFLOW_ORG_ID)
+    fail("Workspace configuration unavailable.");
+}
+export function hasGuard(value: string) {
+  try {
+    readGuard(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 export async function throttle(identity: string, kind: "auth" | "export") {
   if (demo) return;
@@ -169,11 +168,18 @@ export async function throttle(identity: string, kind: "auth" | "export") {
   const result = cloud
     ? await db().rpc("shipflow_burst", { bucket_key: k })
     : await db().rpc("take_request", { k });
-  if (result.error || !result.data) {
-    securityEvent("request.limited");
-    fail(
-      "Too many requests or authentication service unavailable. Try again later.",
+  if (result.error) {
+    console.warn(
+      JSON.stringify({
+        event: "throttle.unavailable",
+        reason: result.error.code === "PGRST202" ? "rpc_missing" : "database",
+      }),
     );
+    fail("Sign-in or export service unavailable. Contact the workspace owner.");
+  }
+  if (result.data !== true) {
+    securityEvent("request.limited");
+    fail("Too many requests. Try again in a minute.");
   }
 }
 export function claims(token: string) {
@@ -190,32 +196,25 @@ export function validateGuard(
   user: {
     id: string;
     email?: string;
-    factors?: { id: string; factor_type: string; status: string }[];
   },
 ) {
   try {
-    const { sid, aal } = claims(token);
+    const { sid } = claims(token);
     const a = readGuard(guard);
     if (
-      aal === "aal2" &&
       a.sid === sid &&
       a.uid === user.id &&
       user.email?.toLowerCase() === a.email &&
       Number.isFinite(a.start) &&
       a.start <= Date.now() &&
-      Date.now() - a.start < sessionSeconds * 1000 &&
-      user.factors?.some(
-        (f) =>
-          f.factor_type === "totp" &&
-          f.status === "verified" &&
-          f.id === a.factor,
-      )
+      Date.now() - a.start < sessionSeconds * 1000
     )
       return a;
   } catch {}
   fail("Sign in required");
 }
 export async function organizations(uid: string, email: string) {
+  requireWorkspace();
   const result = await db()
     .from("memberships")
     .select("org")
@@ -294,7 +293,7 @@ export async function context(requested?: string) {
     )
       fail("Sign in required");
     email = verified.data.user.email.toLowerCase();
-    await requireIdentity(email);
+    requireWorkspace();
     const uid = verified.data.user.id;
     guard = validateGuard(
       data.session.access_token,

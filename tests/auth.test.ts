@@ -4,8 +4,6 @@ import { initial } from "../lib/model";
 import { authorizedStores, canSignIn } from "../lib/authz";
 import {
   authenticate,
-  freshMfa,
-  reverify,
   manageMember,
   logout,
   staffDirectory,
@@ -19,24 +17,18 @@ const account = "synthetic@example.invalid",
   worker = randomUUID(),
   manager = randomUUID(),
   sid = randomUUID(),
-  factor = randomUUID(),
   shop = "test-a.myshopify.com",
   other = "test-b.myshopify.com";
 const jar = new Map<string, string>();
 const ages = new Map<string, number | undefined>();
-let trustedEmail = account,
-  serverSession = true;
+let serverSession = true;
+let burst: "allow" | "deny" | "missing" = "allow";
 const configured = () => ({
   ...initial(false),
   stores: { [shop]: "synthetic-a", [other]: "synthetic-b" },
 });
 let s: ReturnType<typeof configured>;
-let uid: string,
-  email: string,
-  verified: boolean,
-  visible: boolean,
-  aal: string,
-  rev: number;
+let uid: string, email: string, visible: boolean, rev: number;
 const token = (level: string) =>
   "a." +
   Buffer.from(JSON.stringify({ session_id: sid, aal: level })).toString(
@@ -48,9 +40,6 @@ const user = () => ({
   id: uid,
   email,
   email_confirmed_at: "yes",
-  factors: verified
-    ? [{ id: factor, factor_type: "totp", status: "verified" }]
-    : [],
   user_metadata: { shipflow_org: org },
 });
 const signin = () => ({
@@ -74,9 +63,11 @@ const auth = {
   }) => ({ data: { user: user(), session: { access_token, refresh_token } } }),
   admin: {
     signOut: vi.fn(async () => ({ error: null })),
-    inviteUserByEmail: vi.fn(async () => ({
+    generateLink: vi.fn(async ({ email }: { email: string }) => ({
       data: {
+        properties: { hashed_token: randomBytes(32).toString("hex") },
         user: {
+          email,
           email_confirmed_at: null,
           id: worker,
           created_at: new Date().toISOString(),
@@ -85,27 +76,10 @@ const auth = {
     })),
     getUserById: vi.fn(async () => ({ data: { user: user() } })),
   },
-  mfa: {
-    listFactors: async () => ({
-      data: { all: user().factors, totp: user().factors },
-    }),
-    enroll: vi.fn(async () => ({
-      data: {
-        id: factor,
-        totp: { qr_code: "data:image/svg+xml;utf-8,<svg/>" },
-      },
-    })),
-    challengeAndVerify: vi.fn(async ({ code }: { code: string }) => {
-      if (code !== "123456") return { error: true };
-      verified = true;
-      return {
-        data: { access_token: token(aal), refresh_token: randomUUID() },
-      };
-    }),
-  },
+  exchangeCodeForSession: vi.fn(async () => signin()),
+  resetPasswordForEmail: vi.fn(async () => ({ error: null })),
 };
 vi.mock("next/headers", () => ({
-  headers: async () => new Headers({ "x-shipflow-email": trustedEmail }),
   cookies: async () => ({
     get: (key: string) => ({ value: jar.get(key) }),
     set: (
@@ -125,12 +99,18 @@ vi.mock("@supabase/supabase-js", () => ({
   createClient: () => ({
     auth,
     rpc: async (k: string) => ({
+      error:
+        k === "shipflow_burst" && burst === "missing"
+          ? { code: "PGRST202" }
+          : null,
       data:
-        k === "verified_employee"
-          ? worker
-          : k === "shipflow_session"
-            ? serverSession
-            : true,
+        k === "shipflow_burst"
+          ? burst === "allow"
+          : k === "verified_employee"
+            ? worker
+            : k === "shipflow_session"
+              ? serverSession
+              : true,
     }),
     from: (table: string) => {
       let update: { state: typeof s; revision: number } | undefined;
@@ -178,9 +158,10 @@ function setup(role: string) {
         revokedAt: 1,
       },
     };
-  verified = true;
+  serverSession = true;
+  burst = "allow";
   visible = true;
-  aal = "aal2";
+
   rev = 0;
 }
 beforeEach(() => {
@@ -197,18 +178,12 @@ afterEach(() => {
 });
 const begin = () =>
   authenticate({ action: "login", email, password: password(), fields: {} });
-const complete = (code = "123456") =>
-  authenticate({ action: "mfa", code, fields: {} });
 for (const role of ["Owner", "Administrator", "Shipping employee"]) {
   test(
-    role + " must verify TOTP before access and sees only authorized stores",
+    role + " signs in with a password and sees only authorized stores",
     async () => {
       setup(role);
-      expect(await begin()).toMatchObject({ mfa: true });
-      expect(jar.has("access")).toBe(false);
-      await expect(context()).rejects.toThrow("Sign in required");
-      await expect(complete("666666")).rejects.toThrow("Code rejected");
-      expect(await complete()).toEqual({ url: "/dashboard" });
+      expect(await begin()).toEqual({ url: "/dashboard" });
       const session = await context();
       expect(session.role).toBe(role);
       expect(authorizedStores(session.s, session.role, session.email)).toEqual(
@@ -221,189 +196,152 @@ for (const role of ["Owner", "Administrator", "Shipping employee"]) {
     },
   );
 }
-test("uninvited, weak-password and stale authentication are rejected", async () => {
-  visible = false;
-  await expect(begin()).rejects.toThrow("Authentication failed");
-  await expect(
-    authenticate({
-      action: "register",
-      email,
-      password: password(),
-      fields: {},
-    }),
-  ).rejects.toThrow("invitation only");
-  await expect(
-    authenticate({ action: "login", email, password: "123", fields: {} }),
-  ).rejects.toThrow("Authentication failed");
-  expect(auth.signInWithPassword).toHaveBeenCalledTimes(1);
-  expect(auth.mfa.enroll).not.toHaveBeenCalled();
-  expect(jar.has("access")).toBe(false);
-});
-test("first MFA enrollment, downgraded AAL, expired guard and wrong user", async () => {
-  verified = false;
-  const first = await begin();
-  expect(first).toMatchObject({
-    mfa: true,
-    qr: expect.stringMatching(/^data:image\/svg\+xml;base64,/),
-  });
-  aal = "aal1";
-  await expect(complete()).rejects.toThrow("Authentication failed");
-  expect(jar.has("access")).toBe(false);
-  for (const guard of [
-    { start: Date.now() - 30 * 86400000, uid },
-    { start: Date.now(), uid: worker },
-  ]) {
-    const value = seal(
-      { ...guard, email, sid, factor, remember: true, verifiedAt: guard.start },
-      "shipflow-session-v2",
-    );
-    expect(() => validateGuard(token("aal2"), value, user())).toThrow(
-      "Sign in required",
-    );
-  }
-});
-test("only owner may invite administrators, and no one can reassign themselves", async () => {
-  for (const role of ["Administrator", "Shipping employee", "Owner"]) {
-    setup(role);
-    await begin();
-    await complete();
-    const ctx = await context();
+
+test("public registration and obsolete challenge actions cannot create a session", async () => {
+  for (const action of ["register", "enroll", "mfa"])
     await expect(
-      manageMember(ctx, {
-        action: "member",
-        email: role === "Owner" ? email : "other@example.invalid",
-        version: ctx.version(),
-        fields: { Operation: "Invite", Role: "Administrator", Name: "Test" },
-      }),
-    ).rejects.toThrow("Owner permission");
-  }
-  expect(auth.admin.inviteUserByEmail).not.toHaveBeenCalled();
+      authenticate({ action, email, password: password(), fields: {} }),
+    ).rejects.toThrow();
+  expect(jar.size).toBe(0);
 });
-test("pending invitation binds exact verified identity and deactivation blocks access and future stale sessions", async () => {
-  await begin();
-  await complete();
-  const owner = await context(),
-    target = "invited@example.invalid";
-  const operation = (op: string) =>
-    manageMember(owner, {
-      action: "member",
-      email: target,
-      version: owner.version(),
-      assigned: [shop],
-      fields: {
-        Name: "Invited Person",
-        Role: "Shipping employee",
-        Operation: op,
-      },
-    });
-  await operation("Invite");
-  expect(owner.s.members[target]).toBeUndefined();
-  expect(
-    (await staffDirectory(owner)).find((r) => r.email === target)?.status,
-  ).toBe("Pending");
-  await logout();
-  uid = worker;
-  email = target;
-  await new Promise((r) => setTimeout(r, 8));
-  await authenticate({
-    action: "activate",
-    email,
-    password: password(),
-    code: "987654",
-    fields: {},
-  });
-  expect(auth.verifyOtp).toHaveBeenCalledWith({
-    email,
-    token: "987654",
-    type: "invite",
-  });
-  await complete();
-  const staff = await context();
-  expect(staff.role).toBe("Shipping employee");
-  const oldStart = Date.now();
-  owner.s.staff = structuredClone(s.staff);
-  owner.s.identities = { ...s.identities };
-  owner.s.members = { ...s.members };
-  await operation("Revoke");
-  await expect(context()).rejects.toThrow("Access denied");
-  await operation("Deactivate");
-  expect(s.members[target]).toBeUndefined();
-  await expect(context()).rejects.toThrow("Access denied");
-  await operation("Reactivate");
-  expect(canSignIn(s, org, worker, email, oldStart)).toBe(false);
-});
-test("password changes require a live AAL2 context and invalidate cookies", async () => {
-  await begin();
-  await complete();
-  const ctx = await context();
-  await expect(changePassword(ctx, "bad")).rejects.toThrow("15 characters");
-  await changePassword(ctx, password());
-  expect(auth.signOut).toHaveBeenCalledWith({ scope: "global" });
-  expect(jar.has("sessionGuard")).toBe(false);
-});
-test("recovery needs email OTP plus a live MFA challenge and never issues a login cookie", async () => {
-  expect(
-    await authenticate({
-      action: "recover",
-      email,
-      code: "987654",
-      fields: {},
-    }),
-  ).toMatchObject({ mfa: true, recovery: true });
-  expect(auth.verifyOtp).toHaveBeenCalledWith({
-    email,
-    token: "987654",
-    type: "recovery",
-  });
-  await expect(complete()).rejects.toThrow("15 characters");
-  expect(auth.updateUser).not.toHaveBeenCalled();
-  const result = await authenticate({
-    action: "mfa",
-    code: "123456",
-    password: password(),
-    fields: {},
-  });
-  expect(result).toEqual({ url: "/login" });
-  expect(auth.signOut).toHaveBeenCalledWith({ scope: "global" });
-  expect(jar.has("sessionGuard")).toBe(false);
-});
-test("invite metadata alone cannot authorize a user or set a password", async () => {
-  uid = worker;
-  email = "outsider@example.invalid";
-  await expect(
-    authenticate({
-      action: "activate",
-      email,
-      code: "123456",
-      password: password(),
-      fields: {},
-    }),
-  ).rejects.toThrow("Authentication failed");
-  expect(auth.updateUser).not.toHaveBeenCalled();
-  expect(jar.has("sessionGuard")).toBe(false);
-});
-test("revocation during MFA prevents completing a pending login", async () => {
-  setup("Shipping employee");
-  await begin();
-  s.staff![email].revokedAt = Date.now();
-  await expect(complete()).rejects.toThrow("Authentication failed");
-  expect(jar.has("sessionGuard")).toBe(false);
-  expect(auth.mfa.challengeAndVerify).not.toHaveBeenCalled();
-});
-test("org pinning and unassigned legacy employees fail closed", async () => {
+test("missing membership, wrong workspace and legacy unassigned staff are denied", async () => {
+  visible = false;
+  await expect(begin()).rejects.toThrow();
+  visible = true;
   vi.stubEnv("SHIPFLOW_ORG_ID", randomUUID());
-  await expect(begin()).rejects.toThrow("Authentication failed");
+  await expect(begin()).rejects.toThrow();
   vi.stubEnv("SHIPFLOW_ORG_ID", org);
   setup("Shipping employee");
   delete s.staff;
-  await expect(begin()).rejects.toThrow("Authentication failed");
+  await expect(begin()).rejects.toThrow();
   expect(authorizedStores(s, "Shipping employee", email)).toEqual([]);
 });
-test("private deployment requires matching edge identity, organization and active server session", async () => {
-  vi.resetModules();
+test("a changed session id, forged guard, expired guard or wrong identity fails", async () => {
+  await begin();
+  const guard = jar.get("sessionGuard")!;
+  expect(() =>
+    validateGuard(token("aal1"), guard, { ...user(), id: worker }),
+  ).toThrow();
+  expect(() => validateGuard(token("aal1"), guard + "aaa", user())).toThrow();
+  for (const patch of [
+    { sid: randomUUID() },
+    { start: Date.now() - 30 * 86400000 },
+    { start: Date.now() + 60000 },
+  ]) {
+    const forged = seal(
+      { uid, email, sid, start: Date.now(), remember: true, ...patch },
+      "shipflow-session-v3",
+    );
+    expect(() => validateGuard(token("aal1"), forged, user())).toThrow();
+  }
+  jar.set("sessionGuard", "bad");
+  await expect(context()).rejects.toThrow();
+});
+test("password changes require a live identity and revoke sessions", async () => {
+  await begin();
+  const ctx = await context();
+  await expect(changePassword(ctx, "weak")).rejects.toThrow();
+  await changePassword(ctx, password());
+  expect(jar.has("access")).toBe(false);
+  expect(auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+});
+test("password reset needs a browser-bound code and clears any login", async () => {
+  await authenticate({ action: "forgot", email, fields: {} });
+  expect(auth.resetPasswordForEmail).toHaveBeenCalledOnce();
+  const input = {
+    action: "recover",
+    code: randomUUID(),
+    password: password(),
+    fields: {},
+  };
+  await expect(authenticate(input)).rejects.toThrow();
+  jar.set("verifier", "test-only");
+  expect(await authenticate(input)).toEqual({ url: "/login" });
+  expect(jar.size).toBe(0);
+  expect(auth.updateUser).toHaveBeenCalledOnce();
+});
+test("invitation is bound to one identity, expires, rotates, revokes and works once", async () => {
+  await begin();
+  const ctx = await context(),
+    target = "worker@example.invalid";
+  const run = async (Operation: string) =>
+    manageMember(ctx, {
+      action: "member",
+      email: target,
+      fields: { Name: "Worker", Role: "Shipping employee", Operation },
+      assigned: [shop],
+      version: ctx.version(),
+    });
+  const invite = async (task: string) => {
+    const result = await run(task);
+    if (!("invitation" in result) || !result.invitation)
+      throw Error("Missing invitation");
+    const link = new URL(result.invitation);
+    expect(link.search).toBe("");
+    const invitation = new URLSearchParams(link.hash.slice(1)).get(
+      "invitation",
+    )!;
+    expect(JSON.stringify(s)).not.toContain(invitation);
+    return {
+      action: "activate",
+      org,
+      invitation,
+      password: password(),
+      fields: {},
+    };
+  };
+  const first = await invite("Invite");
+  expect(s.members[target]).toBeUndefined();
+  await run("Cancel");
+  await expect(authenticate(first)).rejects.toThrow();
+  const second = await invite("Resend");
+  const third = await invite("Resend");
+  await expect(authenticate(second)).rejects.toThrow();
+  expect(auth.verifyOtp).not.toHaveBeenCalled();
+  await expect(authenticate(third)).rejects.toThrow();
+  expect(auth.updateUser).not.toHaveBeenCalled();
+  const current = await invite("Resend");
+  uid = worker;
+  email = target;
+  vi.useFakeTimers();
+  const now = Date.now();
+  vi.setSystemTime(now + 3600001);
+  await expect(authenticate(current)).rejects.toThrow();
+  vi.setSystemTime(now + 100);
+  expect(await authenticate(current)).toEqual({ url: "/login" });
+  await expect(authenticate(current)).rejects.toThrow();
+  expect(auth.updateUser).toHaveBeenCalledOnce();
+  expect(s.staff?.[target].status).toBe("Active");
+  expect(s.staff?.[target].inviteDigest).toBeUndefined();
+  expect(await begin()).toEqual({ url: "/dashboard" });
+  s.staff![target].revokedAt = Date.now();
+  await expect(context()).rejects.toThrow();
+});
+test("missing throttle RPC is distinct from rate limiting and both fail closed", async () => {
   vi.stubEnv("APP_URL", "https://shipflow.example.invalid");
+  vi.stubEnv("SHIPFLOW_ORG_ID", org);
+  vi.resetModules();
   const api = await import("../lib/auth");
-  const privateSession = await import("../lib/session");
+  const attempt = () =>
+    api.authenticate({
+      action: "login",
+      email,
+      password: password(),
+      fields: {},
+    });
+  burst = "missing";
+  await expect(attempt()).rejects.toThrow("service unavailable");
+  burst = "deny";
+  await expect(attempt()).rejects.toThrow("Too many requests.");
+  expect(auth.signInWithPassword).not.toHaveBeenCalled();
+  expect(jar.size).toBe(0);
+});
+test("server session revocation blocks login and existing cookies", async () => {
+  vi.stubEnv("APP_URL", "https://shipflow.example.invalid");
+  vi.stubEnv("SHIPFLOW_ORG_ID", org);
+  vi.resetModules();
+  const api = await import("../lib/auth"),
+    sessions = await import("../lib/session");
   const login = () =>
     api.authenticate({
       action: "login",
@@ -411,105 +349,48 @@ test("private deployment requires matching edge identity, organization and activ
       password: password(),
       fields: {},
     });
-  await expect(login()).rejects.toThrow("Access denied");
-  vi.stubEnv("SHIPFLOW_ORG_ID", org);
-  trustedEmail = "outsider@example.invalid";
-  await expect(login()).rejects.toThrow("Access denied");
-  expect(auth.signInWithPassword).not.toHaveBeenCalled();
-  trustedEmail = account;
   await login();
-  await api.authenticate({ action: "mfa", code: "123456", fields: {} });
-  expect((await privateSession.context()).role).toBe("Owner");
-  trustedEmail = "outsider@example.invalid";
-  await expect(privateSession.context()).rejects.toThrow("Access denied");
-  trustedEmail = account;
   serverSession = false;
-  await expect(privateSession.context()).rejects.toThrow("Sign in required");
-  serverSession = true;
+  await expect(sessions.context()).rejects.toThrow();
+  await expect(login()).rejects.toThrow();
 });
-test("remember choice survives MFA, rotation and step-up without extending the absolute deadline", async () => {
-  vi.useFakeTimers();
-  const now = Date.now(),
-    day = 86400000;
-  await authenticate({
-    action: "login",
-    email,
-    password: password(),
-    remember: true,
-    fields: {},
-  });
-  expect(jar.has("sessionGuard")).toBe(false);
-  await complete();
-  for (const key of ["access", "refresh", "sessionGuard", "tenant"])
-    expect(ages.get(key)).toBe(2592000);
-  expect(freshMfa(await context())).toBe(true);
-  vi.setSystemTime(now + 29 * day);
-  const rotated = randomUUID();
-  const sessionSpy = vi.spyOn(auth, "setSession").mockResolvedValueOnce({
-    data: {
-      user: user(),
-      session: { access_token: token("aal2"), refresh_token: rotated },
-    },
-  });
-  const old = await context();
-  expect(freshMfa(old)).toBe(false);
-  expect(jar.get("refresh")).toBe(rotated);
-  expect(ages.get("refresh")).toBe(86400);
-  await expect(reverify(old, "000000")).rejects.toThrow("Code rejected");
-  expect(freshMfa(await context())).toBe(false);
-  await reverify(old, "123456");
-  expect(freshMfa(await context())).toBe(true);
-  expect(ages.get("sessionGuard")).toBe(86400);
-  vi.setSystemTime(now + 29 * day + 300000);
-  expect(freshMfa(await context())).toBe(false);
-  vi.setSystemTime(now + 30 * day);
-  sessionSpy.mockClear();
-  await expect(context()).rejects.toThrow("Sign in required");
-  expect(sessionSpy).not.toHaveBeenCalled();
-  expect(s.stores).toEqual(configured().stores);
-});
-test("browser-only login cannot be upgraded by the MFA request or a later refresh", async () => {
+test.each([true, false])(
+  "remember %s stays bounded by 30 days across refresh",
+  async (remember) => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    await authenticate({
+      action: "login",
+      email,
+      password: password(),
+      remember,
+      fields: {},
+    });
+    for (const name of ["sessionGuard", "access", "refresh", "tenant"])
+      expect(ages.get(name)).toBe(remember ? 2592000 : undefined);
+    vi.setSystemTime(start + 86400000);
+    vi.spyOn(auth, "setSession").mockImplementationOnce(async () => ({
+      data: {
+        user: user(),
+        session: { access_token: token("aal1"), refresh_token: randomUUID() },
+      },
+    }));
+    await context();
+    expect(ages.get("refresh")).toBe(remember ? 29 * 86400 : undefined);
+    vi.setSystemTime(start + 30 * 86400000);
+    await expect(context()).rejects.toThrow();
+  },
+);
+test("logout still clears all cookies on provider failure", async () => {
   await begin();
-  await authenticate({
-    action: "mfa",
-    code: "123456",
-    remember: true,
-    fields: {},
-  });
-  vi.spyOn(auth, "setSession").mockResolvedValueOnce(signin());
-  await expect(context()).rejects.toThrow("Sign in required");
-  for (const key of ["access", "refresh", "sessionGuard", "tenant"])
-    expect(ages.get(key)).toBeUndefined();
-  await logout();
-  expect(auth.admin.signOut).toHaveBeenCalledWith(token("aal2"), "local");
-  expect(jar.size).toBe(0);
-});
-test("invalid session seal cannot refresh tokens", async () => {
-  await begin();
-  await complete();
-  jar.set("sessionGuard", "invalid");
-  const spy = vi.spyOn(auth, "setSession");
-  await expect(context()).rejects.toThrow("Sign in required");
-  expect(spy).not.toHaveBeenCalled();
-});
-test("failed logout revocation still clears remembered cookies", async () => {
-  await authenticate({
-    action: "login",
-    email,
-    password: password(),
-    remember: true,
-    fields: {},
-  });
-  await complete();
   auth.admin.signOut.mockRejectedValueOnce(Error("offline"));
   await expect(logout()).rejects.toThrow("revocation could not be confirmed");
   expect(jar.size).toBe(0);
-  await expect(context()).rejects.toThrow("Sign in required");
 });
 test("administrator manages an employee through invitation, verification, assignment, revocation and reactivation", async () => {
   setup("Administrator");
   await begin();
-  await complete();
+
   const ctx = await context(),
     target = "employee@example.invalid";
   const act = (
@@ -547,7 +428,7 @@ test.each(["Active", "Inactive", "Pending"] as const)(
   async (status) => {
     setup("Administrator");
     await begin();
-    await complete();
+
     const ctx = await context(),
       peer = "peer@example.invalid",
       owner = "owner@example.invalid";
@@ -589,13 +470,13 @@ test.each(["Active", "Inactive", "Pending"] as const)(
       ).rejects.toThrow();
     await expect(act("alias@example.invalid", "Assign")).rejects.toThrow();
     expect(ctx.s).toEqual(snapshot);
-    expect(auth.admin.inviteUserByEmail).not.toHaveBeenCalled();
+    expect(auth.admin.generateLink).not.toHaveBeenCalled();
     expect(await staffDirectory(ctx)).toEqual([]);
   },
 );
 test("Owner may still issue an Administrator invitation", async () => {
   await begin();
-  await complete();
+
   const ctx = await context();
   await manageMember(ctx, {
     action: "member",

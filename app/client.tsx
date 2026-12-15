@@ -15,7 +15,6 @@ import {
   LogOut,
   Menu,
   X,
-  ArrowRight,
   RefreshCw,
   ChevronDown,
   Plus,
@@ -311,114 +310,90 @@ export default function Client({
         {notice}
         <header>
           <Logo />
-          <Link prefetch={false} href="/login">
-            Sign in
-          </Link>
         </header>
-        {!titles[page] ? (
-          <section className="hero">
-            <div>
-              <small>PRIVATE SHIPPING WORKSPACE</small>
-              <h1>ShipFlow operations</h1>
+        <section
+          className={page === "privacy" ? "card disclosure" : "card auth"}
+        >
+          <h2>{titles[page]}</h2>
+          {page === "privacy" ? (
+            <>
               <p>
-                Prepare verified shipping files for Smoke2Snack and SnackPlug.
-                Access is limited to invited staff.
+                This draft describes the current ShipFlow application. The
+                operator’s identity, privacy contact, agreements, international
+                transfer terms and final retention schedule still need review.
               </p>
-              <Button asChild>
-                <Link href={demo ? "/dashboard" : "/login"}>
-                  Open workspace <ArrowRight />
-                </Link>
-              </Button>
-            </div>
-          </section>
-        ) : (
-          <section
-            className={page === "privacy" ? "card disclosure" : "card auth"}
-          >
-            <h2>{titles[page]}</h2>
-            {page === "privacy" ? (
-              <>
-                <p>
-                  This draft describes the current ShipFlow application. The
-                  operator’s identity, privacy contact, agreements,
-                  international transfer terms and final retention schedule
-                  still need review.
-                </p>
-                <h3>Preparing shipments</h3>
-                <p>
-                  When authorized staff review or export orders, ShipFlow reads
-                  Shopify order identifiers, dates, cancellation, payment,
-                  fulfillment and shipping status, recipient names and shipping
-                  addresses, order email and shipping-address phone. Exports
-                  include email when mapped and phone for label preparation and
-                  delivery coordination. Staff see validation results on screen
-                  and both contacts in Excel when mapped. The purchaser and
-                  recipient may differ. We do not substitute the purchaser’s
-                  phone or use these contacts for marketing.
-                </p>
-                <p>
-                  Address and package rules can exclude orders from a
-                  spreadsheet. Staff can review the reasons, correct data at its
-                  source or arrange another shipping method. The app does not
-                  decide whether to accept a purchase, cancel an order or issue
-                  a refund.
-                </p>
-                <h3>Access and sharing</h3>
-                <p>
-                  Owners, administrators and shipping employees can see
-                  recipient information for their assigned stores. Supabase
-                  provides account and database services. The application does
-                  not sell customer records, use them for advertising or send
-                  files directly to carriers.
-                </p>
-                <p>
-                  Merchants must confirm their authority to process an order,
-                  honor applicable customer preferences, restrict staff access
-                  and share downloads only with authorized recipients. Store
-                  authorization does not establish customer consent.
-                </p>
-                <h3>Storage and deletion</h3>
-                <p>
-                  Recipient names, addresses, order emails and delivery phones
-                  are processed in memory and included in downloads. ShipFlow
-                  does not save generated workbooks or those recipient fields in
-                  export history. Downloaded spreadsheets are unencrypted.
-                  Protect them and delete them when no longer needed. Upload
-                  blank templates only.
-                </p>
-                <p>
-                  We store account and employee details, encrypted connection
-                  tokens, sender contacts, templates, package settings, export
-                  references and audit events. The workspace cleanup targets 90
-                  days for export records and 180 days for audit entries. A
-                  fingerprint of each expired order remains for duplicate
-                  prevention until redaction or workspace deletion. Scheduled
-                  cleanup, backups and closure procedures still need
-                  verification. Disconnecting a store removes its local
-                  connection, not all records.
-                </p>
-                <h3>Customer requests</h3>
-                <p>
-                  Customers should contact the merchant who took the order for
-                  access, correction, objection or deletion. Merchants must
-                  check downloaded copies too. Shopify privacy requests require
-                  an operational webhook endpoint and staff follow-up.
-                </p>
-              </>
-            ) : page === "terms" ? (
+              <h3>Preparing shipments</h3>
               <p>
-                Use only stores you are authorized to manage. Verify all
-                addresses, package details and carrier requirements before
-                shipment. You are responsible for handling downloaded data
-                securely. Billing, liability and jurisdiction terms are pending
-                review.
+                When authorized staff review or export orders, ShipFlow reads
+                Shopify order identifiers, dates, cancellation, payment,
+                fulfillment and shipping status, recipient names and shipping
+                addresses, order email and shipping-address phone. Exports
+                include email when mapped and phone for label preparation and
+                delivery coordination. Staff see validation results on screen
+                and both contacts in Excel when mapped. The purchaser and
+                recipient may differ. We do not substitute the purchaser’s phone
+                or use these contacts for marketing.
               </p>
-            ) : (
-              <AuthPanel page={page} />
-            )}
-          </section>
-        )}
-        {footer}
+              <p>
+                Address and package rules can exclude orders from a spreadsheet.
+                Staff can review the reasons, correct data at its source or
+                arrange another shipping method. The app does not decide whether
+                to accept a purchase, cancel an order or issue a refund.
+              </p>
+              <h3>Access and sharing</h3>
+              <p>
+                Owners, administrators and shipping employees can see recipient
+                information for their assigned stores. Supabase provides account
+                and database services. The application does not sell customer
+                records, use them for advertising or send files directly to
+                carriers.
+              </p>
+              <p>
+                Merchants must confirm their authority to process an order,
+                honor applicable customer preferences, restrict staff access and
+                share downloads only with authorized recipients. Store
+                authorization does not establish customer consent.
+              </p>
+              <h3>Storage and deletion</h3>
+              <p>
+                Recipient names, addresses, order emails and delivery phones are
+                processed in memory and included in downloads. ShipFlow does not
+                save generated workbooks or those recipient fields in export
+                history. Downloaded spreadsheets are unencrypted. Protect them
+                and delete them when no longer needed. Upload blank templates
+                only.
+              </p>
+              <p>
+                We store account and employee details, encrypted connection
+                tokens, sender contacts, templates, package settings, export
+                references and audit events. The workspace cleanup targets 90
+                days for export records and 180 days for audit entries. A
+                fingerprint of each expired order remains for duplicate
+                prevention until redaction or workspace deletion. Scheduled
+                cleanup, backups and closure procedures still need verification.
+                Disconnecting a store removes its local connection, not all
+                records.
+              </p>
+              <h3>Customer requests</h3>
+              <p>
+                Customers should contact the merchant who took the order for
+                access, correction, objection or deletion. Merchants must check
+                downloaded copies too. Shopify privacy requests require an
+                operational webhook endpoint and staff follow-up.
+              </p>
+            </>
+          ) : page === "terms" ? (
+            <p>
+              Use only stores you are authorized to manage. Verify all
+              addresses, package details and carrier requirements before
+              shipment. You are responsible for handling downloaded data
+              securely. Billing, liability and jurisdiction terms are pending
+              review.
+            </p>
+          ) : (
+            <AuthPanel page={page} />
+          )}
+        </section>
       </div>
     );
   const d = data,

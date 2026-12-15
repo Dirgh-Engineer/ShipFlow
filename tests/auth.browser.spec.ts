@@ -17,34 +17,26 @@ async function mockAuth(page: Page, role: string) {
         ? route.continue()
         : route.abort();
     if (req.method() !== "POST") return route.abort();
-    const { action, code, assigned: stores } = req.postDataJSON();
+    const { action, assigned: stores } = req.postDataJSON();
     actions.push(action);
     if (["login", "activate", "recover"].includes(action)) {
-      const svg = Buffer.from(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="30" height="30"/></svg>',
-      ).toString("base64");
       return route.fulfill({
-        json: {
-          mfa: true,
-          recovery: action === "recover",
-          qr:
-            action === "activate"
-              ? "data:image/svg+xml;base64," + svg
-              : undefined,
-        },
+        json: { url: action === "login" ? "/dashboard" : "/login" },
       });
     }
-    if (action === "mfa")
-      return code === "123456"
-        ? route.fulfill({ json: { url: "/account" } })
-        : route.fulfill({ status: 400, json: { error: "Code rejected." } });
     if (action === "forgot")
       return route.fulfill({ json: { message: "Check your inbox." } });
     if (action === "member") {
-      if (req.postDataJSON().stepCode !== "123456")
-        return route.fulfill({ status: 428, json: { requireMfa: true } });
       assigned = stores;
-      return route.fulfill({ json: { message: "Invitation queued." } });
+      return route.fulfill({
+        json: {
+          invitation:
+            "http://127.0.0.1:3100/register#org=" +
+            id +
+            "&invitation=" +
+            randomUUID(),
+        },
+      });
     }
     if (action === "load")
       return route.fulfill({
@@ -72,32 +64,28 @@ async function mockAuth(page: Page, role: string) {
   });
   return { actions, assigned: () => assigned };
 }
-test("invitation activation and QR enrollment must complete MFA before account display", async ({
+test("direct login and invitation activation use password only", async ({
   page,
 }) => {
   const { actions } = await mockAuth(page, "Shipping employee");
   await page.goto("/register");
-  await page.getByLabel("Work email").fill(work);
-  await page.getByLabel("Email code").fill("654321");
-  await page.getByLabel("New password").fill("Aa!7" + randomUUID());
-  await page.getByRole("button", { name: "Activate invitation" }).click();
-  await expect(
-    page.getByAltText("Scan once to enroll your authenticator"),
-  ).toBeVisible();
-  expect(actions).toEqual(["activate"]);
-  await page.getByLabel("Authenticator code").fill("111111");
-  await page.getByRole("button", { name: "Verify and sign in" }).click();
-  await expect(page.getByText("Code rejected.", { exact: true })).toBeVisible();
-  await page.getByLabel("Authenticator code").fill("123456");
-  await page.getByRole("button", { name: "Verify and sign in" }).click();
-  await expect(page.getByRole("heading", { name: work })).toBeVisible();
-  expect(actions).toContain("load");
-  await expect(
-    page.getByRole("link", { name: "Employee management" }),
-  ).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Excel templates" })).toHaveCount(
-    0,
+  await expect(page.getByText(/Open your private/)).toBeVisible();
+  await page.goto(
+    "/register#org=" + randomUUID() + "&invitation=" + randomUUID(),
   );
+  await page.reload();
+  await page.getByLabel("New password").fill("Aa1!" + randomUUID());
+  await page.getByRole("button", { name: "Create password" }).click();
+  await page.waitForURL("**/login");
+  await page.goto("/");
+  await page.getByLabel("Work email").fill(work);
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("Aa1!" + randomUUID());
+  await page.getByLabel(/Remember me/).check();
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL("**/dashboard");
+  expect(actions.slice(0, 2)).toEqual(["activate", "login"]);
 });
 test("owner chooses explicit store assignments and confirms before inviting", async ({
   page,
@@ -108,12 +96,16 @@ test("owner chooses explicit store assignments and confirms before inviting", as
   await page.getByLabel("Work email").fill("new@example.invalid");
   await page.getByRole("checkbox", { name: shop }).check();
   page.once("dialog", (d) => d.dismiss());
-  await page.getByRole("button", { name: "Send invitation" }).click();
+  await page.getByRole("button", { name: "Generate invitation link" }).click();
   expect(api.actions).not.toContain("member");
   page.once("dialog", (d) => d.accept());
-  await page.getByRole("button", { name: "Send invitation" }).click();
-  await page.getByLabel("Current authenticator code").fill("123456");
-  await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page.getByRole("button", { name: "Generate invitation link" }).click();
+  await expect(
+    page.getByRole("button", { name: "Copy invitation link" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Invitation link", { exact: true })).toHaveValue(
+    /register#org=/,
+  );
   await expect.poll(api.assigned).toEqual([shop]);
 });
 test("administrator can manage employees and stores without owner controls", async ({
@@ -146,24 +138,22 @@ test("administrator can manage employees and stores without owner controls", asy
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "Audit logs" })).toBeVisible();
 });
-test("recovery requires OTP, authenticator and new 15-character password", async ({
+test("forgot password uses the reset link without a second factor", async ({
   page,
 }) => {
   const { actions } = await mockAuth(page, "Owner");
-  await page.goto("/forgot");
+  await page.goto("/");
+  await page.getByText("Forgot password?").click();
+  await page.waitForURL("**/forgot");
+  await expect(
+    page.getByRole("heading", { name: "Reset your password" }),
+  ).toBeVisible();
   await page.getByLabel("Work email").fill(work);
-  await page.getByRole("button", { name: "Send recovery code" }).click();
-  await expect(page.getByLabel("Email code")).toBeVisible();
-  await page.getByLabel("Work email").fill(work);
-  await page.getByLabel("Email code").fill("654321");
-  await page.getByRole("button", { name: "Verify email" }).click();
-  await expect(page.getByLabel("New password")).toHaveAttribute(
-    "minlength",
-    "15",
-  );
-  await page.getByLabel("New password").fill("Aa!7" + randomUUID());
-  await page.getByLabel("Authenticator code").fill("123456");
+  await page.getByRole("button", { name: "Send reset link" }).click();
+  await expect(page.getByText("Check your inbox.")).toBeVisible();
+  await page.goto("/forgot?code=" + randomUUID());
+  await page.getByLabel("New password").fill("Aa1!" + randomUUID());
   await page.getByRole("button", { name: "Reset password" }).click();
-  await expect(page.getByRole("heading", { name: work })).toBeVisible();
-  expect(actions.slice(0, 3)).toEqual(["forgot", "recover", "mfa"]);
+  await page.waitForURL("**/login");
+  expect(actions).toEqual(["forgot", "recover"]);
 });

@@ -1,35 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
-import { accessGate } from "./lib/cloud-access";
 
-// Intentionally match every pathname, including alternate RSC/prefetch paths.
-// POST /api/webhooks is the only identity exception and verifies Shopify HMAC.
-export async function proxy(request: NextRequest) {
-  const who = await accessGate(
-    request,
-    {
-      APP_URL: process.env.APP_URL,
-      CF_ACCESS_TEAM_DOMAIN: process.env.CF_ACCESS_TEAM_DOMAIN,
-      CF_ACCESS_AUD: process.env.CF_ACCESS_AUD,
-      SHIPFLOW_DEMO: process.env.SHIPFLOW_DEMO,
-    },
-    (reason) => {
-      console.warn(
-        JSON.stringify({
-          source: "shipflow.security",
-          event: "proxy.denied",
-          reason,
-        }),
-      );
-    },
-  );
-  if (!who)
-    return new NextResponse("Access denied", {
+// Enforce the configured origin and attach CSP only. Authorization lives in the API.
+export function proxy(request: NextRequest) {
+  const origin = process.env.APP_URL;
+  const host = request.headers.get("host")?.toLowerCase();
+  const denied = () =>
+    new NextResponse("Access denied", {
       status: 403,
-      headers: {
-        "Cache-Control": "private, no-store",
-        "Content-Type": "text/plain",
-      },
+      headers: { "Cache-Control": "private, no-store" },
     });
+  if (!origin || !URL.canParse(origin) || !host) return denied();
+  const url = new URL(origin);
+  if (url.origin !== origin) return denied();
+  const cloud = url.protocol === "https:";
+  if (cloud) {
+    if (
+      host !== url.host ||
+      process.env.SHIPFLOW_DEMO === "true" ||
+      (request.headers.get("x-forwarded-proto") ??
+        request.nextUrl.protocol.slice(0, -1)) !== "https"
+    )
+      return denied();
+  } else {
+    const local = ["localhost", "127.0.0.1"];
+    if (
+      url.protocol !== "http:" ||
+      request.nextUrl.protocol !== "http:" ||
+      !local.includes(url.hostname) ||
+      !local.some((h) => host === h + (url.port ? ":" + url.port : ""))
+    )
+      return denied();
+  }
   const headers = new Headers(request.headers);
   for (const key of [
     "x-shipflow-email",
@@ -39,7 +40,7 @@ export async function proxy(request: NextRequest) {
     "content-security-policy",
   ])
     headers.delete(key);
-  if (who.email) headers.set("x-shipflow-email", who.email);
+
   const nonce = btoa(crypto.randomUUID());
   const policy = [
     "default-src 'self'",
@@ -63,7 +64,7 @@ export async function proxy(request: NextRequest) {
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
   response.headers.set("Cache-Control", "private, no-store, max-age=0");
-  if (who.cloud)
+  if (cloud)
     response.headers.set("Strict-Transport-Security", "max-age=31536000");
   return response;
 }
