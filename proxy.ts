@@ -4,12 +4,24 @@ import { accessGate } from "./lib/cloud-access";
 // Intentionally match every pathname, including alternate RSC/prefetch paths.
 // POST /api/webhooks is the only identity exception and verifies Shopify HMAC.
 export async function proxy(request: NextRequest) {
-  const who = await accessGate(request, {
-    APP_URL: process.env.APP_URL,
-    CF_ACCESS_TEAM_DOMAIN: process.env.CF_ACCESS_TEAM_DOMAIN,
-    CF_ACCESS_AUD: process.env.CF_ACCESS_AUD,
-    SHIPFLOW_DEMO: process.env.SHIPFLOW_DEMO,
-  });
+  const who = await accessGate(
+    request,
+    {
+      APP_URL: process.env.APP_URL,
+      CF_ACCESS_TEAM_DOMAIN: process.env.CF_ACCESS_TEAM_DOMAIN,
+      CF_ACCESS_AUD: process.env.CF_ACCESS_AUD,
+      SHIPFLOW_DEMO: process.env.SHIPFLOW_DEMO,
+    },
+    (reason) => {
+      console.warn(
+        JSON.stringify({
+          source: "shipflow.security",
+          event: "proxy.denied",
+          reason,
+        }),
+      );
+    },
+  );
   if (!who)
     return new NextResponse("Access denied", {
       status: 403,

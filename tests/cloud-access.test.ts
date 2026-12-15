@@ -171,3 +171,61 @@ test("loopback strips claimed identity and refuses non-loopback host", async () 
   );
   expect((await proxy(local("alternate.example.invalid"))).status).toBe(403);
 });
+
+test("denials log only a fixed server-side reason and return an opaque 403", async () => {
+  for (const [key, value] of Object.entries(cloud)) vi.stubEnv(key, value);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (const [jwt, reason] of [
+      ["", "assertion_missing"],
+      ["malformed.private.input", "jwt_header"],
+      [await token({ aud: ["other"] }), "audience"],
+      [await token({ iss: "https://other.invalid" }), "issuer"],
+      [await token({ email: "" }), "identity"],
+      [await token({ exp: now - 1 }), "lifetime"],
+      [await token({}, { kid: "unknown" }), "key_unknown"],
+    ]) {
+      warn.mockClear();
+      const response = await proxy(
+        endpoint(jwt, "/login", "GET", {
+          "cf-access-authenticated-user-email": "forged@example.invalid",
+        }),
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe("Access denied");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(warn.mock.calls).toEqual([
+        [
+          JSON.stringify({
+            source: "shipflow.security",
+            event: "proxy.denied",
+            reason,
+          }),
+        ],
+      ]);
+    }
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("deployment failures never include the raw binding or fetch error", async () => {
+  const jwt = await token();
+  vi.stubGlobal("fetch", async () => {
+    throw Error("private error");
+  });
+  for (const [env, reason] of [
+    [{}, "origin_missing"],
+    [{ ...cloud, APP_URL: cloud.APP_URL + "/" }, "origin_invalid"],
+    [{ ...cloud, CF_ACCESS_TEAM_DOMAIN: claims.iss }, "team_format"],
+    [{ ...cloud, CF_ACCESS_AUD: "" }, "audience_missing"],
+    [
+      { ...cloud, CF_ACCESS_TEAM_DOMAIN: "unreachable.cloudflareaccess.com" },
+      "keys_unavailable",
+    ],
+  ] as const) {
+    const report = vi.fn();
+    expect(await accessGate(endpoint(jwt), env, report)).toBeNull();
+    expect(report.mock.calls).toEqual([[reason]]);
+  }
+});
