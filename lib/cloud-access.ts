@@ -62,10 +62,11 @@ function section(value: string, code: "jwt_header" | "claims_format") {
 async function download(issuer: string): Promise<KeySet> {
   const r = await fetch(issuer + "/cdn-cgi/access/certs", {
     cache: "no-store",
-    redirect: "error",
+    // Workers rejects redirect "error". Never follow a redirect to another key source.
+    redirect: "manual",
     signal: AbortSignal.timeout(4000),
   });
-  if (!r.ok) throw Error();
+  if (r.status !== 200 || r.redirected) throw Error();
   const { keys } = await r.json();
   if (!Array.isArray(keys) || !keys.length || keys.length > 32) throw Error();
   return { issuer, keys, expires: Date.now() + 60000 };

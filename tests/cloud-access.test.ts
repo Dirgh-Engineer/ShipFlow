@@ -209,6 +209,31 @@ test("denials log only a fixed server-side reason and return an opaque 403", asy
   }
 });
 
+test("Workers fetches signing keys without following redirects or trusting a redirect body", async () => {
+  const jwt = await token();
+  const domain = "redirect-test.cloudflareaccess.com";
+  const fetchKeys = vi.fn(async () =>
+    Response.json(
+      { keys: [{ kid: "QA", kty: "RSA" }] },
+      { status: 302, headers: { location: "https://other.invalid/keys" } },
+    ),
+  );
+  vi.stubGlobal("fetch", fetchKeys);
+  const report = vi.fn();
+  expect(
+    await accessGate(
+      endpoint(jwt),
+      { ...cloud, CF_ACCESS_TEAM_DOMAIN: domain },
+      report,
+    ),
+  ).toBeNull();
+  expect(fetchKeys).toHaveBeenCalledExactlyOnceWith(
+    "https://" + domain + "/cdn-cgi/access/certs",
+    expect.objectContaining({ redirect: "manual" }),
+  );
+  expect(report.mock.calls).toEqual([["keys_unavailable"]]);
+});
+
 test("deployment failures never include the raw binding or fetch error", async () => {
   const jwt = await token();
   vi.stubGlobal("fetch", async () => {
