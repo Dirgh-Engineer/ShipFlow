@@ -1,0 +1,19 @@
+import {unstable_dev} from "wrangler"
+import assert from "node:assert/strict"
+import {randomBytes} from "node:crypto"
+import Excel from "exceljs"
+const worker=await unstable_dev("probe-excel.ts",{config:"worker-test.jsonc",local:true,persist:false,ip:"127.0.0.1",port:8791,inspect:false,logLevel:"error",vars:{TOKEN_KEY:randomBytes(32).toString('base64')},experimental:{forceLocal:true,showInteractiveDevSession:false,disableExperimentalWarning:true,disableDevRegistry:true,watch:false,enableContainers:false}})
+try{
+ for(const count of [1,100,850]){
+ const start=performance.now()
+ const r=await worker.fetch("http://127.0.0.1:8791/?n="+count)
+ const bytes=await r.arrayBuffer()
+ console.log({count,status:r.status,length:bytes.byteLength,roundTripMs:Math.round(performance.now()-start)})
+ if(r.status!==200)console.error(new TextDecoder().decode(bytes).slice(0,700).replace(/[A-Za-z0-9+/=_-]{24,}/g,'***'))
+ assert.equal(r.status,200)
+ const check=new Excel.Workbook()
+ await check.xlsx.load(bytes)
+ assert.equal(check.worksheets[0].getCell("A"+(count+1)).value,"#QA-"+(count-1))
+ assert.equal(check.worksheets[0].columnCount,39)
+ }
+}finally{await worker.stop()}

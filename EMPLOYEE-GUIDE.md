@@ -1,0 +1,10 @@
+# Shipping shift guide
+
+1. Use a managed encrypted device. Open the approved private hostname and authenticate with your own approved identity, ShipFlow password and authenticator. Activate only from a requested invitation. Report unexpected prompts.
+2. Choose your assigned store or the combined view. Refresh orders. Check the store and sync time. After an error stop and refresh successfully before shipping. Shopify order numbers may repeat across stores.
+3. Search by order reference or recipient name. Narrow dates, payment, fulfillment or delivery status. Check missing information, special delivery and suspected boxes. Send exceptions to the administrator through the approved private channel. Never alter an address to bypass a hold.
+4. Select eligible orders or select all eligible within the filters. Check the count across pages. Clear selection to start over. Eligibility does not establish payment, carrier acceptance or actual package dimensions.
+5. Review recipients and store-specific settings in preview. Confirm physical count, weight, dimensions, description and carrier requirements. Cancel for any mismatch. Ask an administrator to correct defaults or resolve exceptions. Do not guess customs fields.
+6. Confirm once. A ZIP can contain separate store files and multiple parts for large shipments. Check all parts against the preview before submitting once to the approved carrier. An export records generation only. Shopify fulfillment is unchanged.
+7. If interrupted, check Export History before trying again. Expand the Vancouver business day and verify the store, batch and order number. Ask an administrator to reconcile with the carrier before any repeat. A regenerated file may contain newer data.
+8. Remove all XLSX and ZIP copies, extracted files, temporary files and trash after use according to company policy. Never email files, upload to AI tools or use personal storage. Lock unattended devices and log out after work. Immediately report a lost file, unexpected download or wrong recipient to the security lead without copying customer details into chat.

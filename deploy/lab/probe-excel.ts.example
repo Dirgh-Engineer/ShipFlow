@@ -1,0 +1,21 @@
+import {book,cleanTemplate,generate} from "./lib/excel"
+import {initial,fixtures} from "./lib/model"
+import {seal,unseal} from "./lib/shop"
+export default {
+ async fetch(request:Request){
+ if(new URL(request.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
+ const n=Number(new URL(request.url).searchParams.get("n"))
+ if(![1,100,850].includes(n))return new Response(null,{status:400})
+ const headers=Array.from({length:39},(_,i)=>"Column "+(i+1))
+ const map=["number","customer","address","line2","city","province","postal","country","phone","Sender Company","Weight","Length","Width","Height","Number of packages","Description",...Array(23).fill("fixed")]
+ const wb=await book(),sheet=wb.worksheets[0]
+ sheet.addRow(headers)
+ const data=await cleanTemplate(sheet)
+ const base=fixtures()[0],s=initial(true)
+ const rows=Array.from({length:n},(_,i)=>({...base,id:"qa-"+i,number:"#QA-"+i}))
+ const bytes=await generate({name:"Synthetic 39",data,map,headers,fixed:Array(39).fill("QA")},rows,s.senders[0],{...s.packages[0],"Number of packages":"1",Weight:"10",Width:"14",Length:"14",Height:"14",Description:"Pops and Candies"})
+ const local=unseal(seal({qa:true},"QA"),"QA")
+ if(!local.qa)throw Error()
+ return new Response(new Uint8Array(bytes))
+ }
+}

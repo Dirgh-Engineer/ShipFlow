@@ -1,0 +1,29 @@
+[Unit]
+Description=Private ShipFlow Node service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shipflow
+Group=shipflow
+WorkingDirectory=/srv/shipflow/current
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+EnvironmentFile=/etc/shipflow/runtime.env
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/shipflow/current/.next/cache
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

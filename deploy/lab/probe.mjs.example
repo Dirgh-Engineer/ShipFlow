@@ -1,0 +1,18 @@
+import {unstable_dev} from "wrangler"
+import assert from "node:assert/strict"
+const local='http://127.0.0.1:8791'
+async function run(origin){
+ const worker=await unstable_dev(".open-next/worker.js",{config:"wrangler.jsonc",local:true,persist:false,ip:"127.0.0.1",port:8791,inspect:false,logLevel:"error",vars:{APP_URL:origin,SHIPFLOW_DEMO:"false",CF_ACCESS_TEAM_DOMAIN:"shipflow-qa.cloudflareaccess.com",CF_ACCESS_AUD:"synthetic-aud"},experimental:{forceLocal:true,showInteractiveDevSession:false,disableExperimentalWarning:true,disableDevRegistry:true,watch:false,enableContainers:false}})
+ try{
+ const results=[]
+ for(const name of ["/login","/dashboard","/api","/api/webhooks","/icon.svg"]){
+ const r=await worker.fetch(origin+name,{method:name.startsWith("/api")?"POST":"GET",redirect:"manual",headers:{"x-shipflow-email":"forged@example.invalid","x-forwarded-proto":origin.startsWith("https")?"https":"http","Content-Type":"application/json"},body:name.startsWith("/api")?"{}":undefined})
+ const html=await r.text()
+ console.log(origin,name,r.status,html==="Access denied"?"gate":"route",!!r.headers.get("content-security-policy"),html.includes("ShipFlow")?"UI":"-")
+ results.push(r.status)
+ }
+ if(origin.startsWith("https"))assert.deepEqual(results.slice(0,3),[403,403,403])
+ }finally{await worker.stop()}
+}
+await run("https://shipflow.example.invalid")
+await run(local)

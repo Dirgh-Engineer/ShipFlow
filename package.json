@@ -1,0 +1,56 @@
+{
+  "name": "shipflow",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "vitest run tests/unit.test.ts tests/postgres.test.ts tests/shopify.test.ts tests/privacy.test.ts tests/carrier.test.ts tests/conflict.test.ts tests/cloud-access.test.ts tests/address.test.ts tests/review.test.ts tests/auth.test.ts tests/auth-db.test.ts tests/reporting.test.ts",
+    "test:browser": "playwright test",
+    "scan": "node scripts/security-scan.mjs",
+    "dev": "next dev",
+    "build": "next build --webpack",
+    "start": "next start",
+    "lint": "eslint app lib tests",
+    "check": "tsc --noEmit"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@playwright/test": "^1.66.0",
+    "@supabase/supabase-js": "^2.120.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/unzipper": "^0.10.11",
+    "class-variance-authority": "^0.7.1",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.1",
+    "exceljs": "^4.4.0",
+    "jszip": "^3.10.1",
+    "lucide-react": "^1.91.0",
+    "next": "^16.5.1",
+    "prettier": "^3.10.3",
+    "radix-ui": "^1.8.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "unzipper": "^0.12.5",
+    "vitest": "^4.1.12",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "0.12.5",
+      "uuid": "11.1.1",
+      "archiver-utils": {
+        "glob": "14.0.6"
+      }
+    }
+  }
+}

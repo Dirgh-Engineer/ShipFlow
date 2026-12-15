@@ -1,0 +1,3 @@
+// Worker compatibility lab only. Keep the local Next.js runtime unchanged.
+import { defineCloudflareConfig } from "@opennextjs/cloudflare"
+export default defineCloudflareConfig()
