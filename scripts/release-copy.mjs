@@ -37,6 +37,7 @@ const sources = [
   "package.json",
   "package-lock.json",
   "next.config.ts",
+  "open-next.config.ts",
   "postcss.config.mjs",
   "tsconfig.json",
   "eslint.config.mjs",

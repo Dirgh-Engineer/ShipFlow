@@ -68,9 +68,13 @@ Set Supabase Auth → URL Configuration Site URL to the above origin. Add only `
 
 In the existing Shopify app create an approved new standalone configuration version only when authorized. Use the proposed origin as App URL, `https://shipflow.smoke2snack.com/api` as the [exact OAuth redirect](https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/authorization-code-grant), and `https://shipflow.smoke2snack.com/api/webhooks` for customers/data_request, customers/redact, shop/redact and app/uninstalled. Keep read_orders alone and confirm protected data permissions for name, address, phone and order email where used. Confirm Shopify distribution eligibility for the two stores before installation. Do not create a second Shopify application or enable live stores during staging.
 
+## Workers Builds settings
+
+Use the repository root, Node 24 LTS and npm with dev dependencies. Match the Worker name shipflow-private. Build with `npm ci --include=dev && npm run build:cloudflare`. Deploy only after approval with `npm run deploy:cloudflare`. Keep the regular build script unchanged because OpenNext invokes it internally. Never deploy lab probes. Keep preview and default URLs disabled.
+
 ## Gate 4 · Local Worker lab, no deployment
 
-Use a separate disposable copy of the clean release candidate with no real environment files, account credentials, customer workbooks or provider config. The adapter is isolated from the normal lockfile. These commands are for a trusted Linux lab. Run from the disposable root after npm ci. Disable telemetry, remote development and cloud bindings. Nothing under deploy/lab belongs in a production route.
+Use a separate disposable copy of the clean release candidate with no real environment files, account credentials, customer workbooks or provider config. OpenNext and Wrangler are pinned in the root lockfile. Include dev dependencies during installation. These commands are for a trusted Linux lab. Run from the disposable root after npm ci. Disable telemetry, remote development and cloud bindings. Nothing under deploy/lab belongs in a production route.
 
 ```sh
 export CI=true WRANGLER_SEND_METRICS=false NEXT_TELEMETRY_DISABLED=1
@@ -78,10 +82,7 @@ export APP_URL=https://shipflow.example.invalid
 export CF_ACCESS_TEAM_DOMAIN=shipflow-qa.cloudflareaccess.com
 export CF_ACCESS_AUD=synthetic-aud
 export SHIPFLOW_ORG_ID=74315cce-a284-446f-9457-d90d38f2c99c
-npm pkg set overrides.terser=5.51.3
-npm install --save-dev --save-exact @opennextjs/cloudflare@1.21.0 wrangler@4.173.1
-cp deploy/open-next.config.ts.example open-next.config.ts
-npx --no-install opennextjs-cloudflare build
+npm run build:cloudflare
 cp deploy/lab/probe.mjs.example probe.mjs
 cp deploy/lab/probe-excel.ts.example probe-excel.ts
 cp deploy/lab/test-export.mjs.example test-export.mjs
@@ -91,7 +92,7 @@ node test-export.mjs
 npm audit --audit-level=moderate
 ```
 
-The first probe runs the built application locally and must show 403 on unauthenticated protected HTTPS routes, 401 on an invalid webhook and 200 for loopback login. The second invokes a separate synthetic Worker without any business API. Check HTTP 200, entry count and readback. Do not publish the probe files. The isolated adapter added a vulnerable transitive version of Terser. Pinning 5.51.3 in that lab removed all four moderate npm audit findings. Keep the lab dependencies separate from the Node app. Revalidate the final version and patch the adapter independently before considering cloud use.
+The first probe runs the built application locally and must show 403 on unauthenticated protected HTTPS routes, 401 on an invalid webhook and 200 for loopback login. The second invokes a separate synthetic Worker without any business API. Check HTTP 200, entry count and readback. Do not publish the probe files. The lockfile pins patched Terser 5.51.3. Recheck npm audit after adapter updates.
 
 [wrangler.jsonc](wrangler.jsonc) is deliberately unrouted. It disables [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) and [version URLs](https://developers.cloudflare.com/workers/configuration/previews/), requires Worker-first asset handling, disables URL-based HTML rewriting, and disables default observability. Runtime logs can contain personal data. Configure minimum redacted monitoring separately. Do not rely on the build alone to prove route security.
 
@@ -101,7 +102,7 @@ Choose **one** deployment backend after approval. Cloudflare Access and ShipFlow
 
 ### Option A · Worker pilot
 
-1. Reproduce the approved adapter build in a clean release checkout without the probe files. Pin and review the adapter lockfile. Configure Access first. With explicit deployment approval create the unrouted Worker using the reviewed Wrangler config and `npx --no-install opennextjs-cloudflare deploy`. Confirm no workers.dev or version URL exists. Set each runtime secret by name via the Cloudflare dashboard or an interactive `npx --no-install wrangler secret put VARIABLE_NAME` prompt. Never expose values in arguments. Keep all routes unbound until the configuration has been reviewed.
+1. Reproduce the approved adapter build in a clean release checkout without the probe files. Pin and review the adapter lockfile. Configure Access first. With explicit deployment approval create the unrouted Worker using the reviewed Wrangler config and `npm run deploy:cloudflare`. Confirm no workers.dev or version URL exists. Set each runtime secret by name via the Cloudflare dashboard or an interactive `npx --no-install wrangler secret put VARIABLE_NAME` prompt. Never expose values in arguments. Keep all routes unbound until the configuration has been reviewed.
 2. With separate DNS approval, configure only a private Access-protected staging hostname as the sole Custom Domain in Wrangler routes. Use that exact HTTPS origin, audience and staging data. Rebuild and release, then test the access gate from authenticated and unauthenticated clients. Confirm cold-start success, no public caching, signed callback handling, all webhook validation, no origin bypass, realistic concurrent export performance, maximum combined batch size, throttled Shopify retries, upload rejection and error recovery.
 3. Measure real CPU p95/p99 and memory with the production adapter and quotas. Confirm no subrequest failures, CPU errors, out-of-memory or evictions. Stop if the Free plan is unreliable. No automatic paid upgrades. If approved for production, substitute the production hostname only, with production-specific secrets, governance and an independent environment. Keep a known-good, private rollback version and repeat gate checks before any merchant onboarding.
 

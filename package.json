@@ -11,7 +11,9 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint app lib tests",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "build:cloudflare": "opennextjs-cloudflare build",
+    "deploy:cloudflare": "opennextjs-cloudflare deploy"
   },
   "keywords": [],
   "author": "",
@@ -42,7 +44,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.3"
+    "@electric-sql/pglite": "^0.6.3",
+    "@opennextjs/cloudflare": "1.21.0",
+    "wrangler": "4.173.1"
   },
   "overrides": {
     "exceljs": {
@@ -51,6 +55,7 @@
       "archiver-utils": {
         "glob": "14.0.6"
       }
-    }
+    },
+    "terser": "5.51.3"
   }
 }
