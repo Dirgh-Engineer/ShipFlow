@@ -10,10 +10,10 @@ import {
   demo,
   fail,
   get,
-  login,
+  issueSession,
+  validateGuard,
   organizations,
   requireIdentity,
-  sessionSeconds,
   throttle,
   workspace,
 } from "./session";
@@ -30,6 +30,7 @@ import type { Fields } from "./model";
 type Context = Awaited<ReturnType<typeof context>>;
 type AuthInput = {
   action: string;
+  remember?: boolean;
   email?: string;
   password?: string;
   code?: string;
@@ -47,6 +48,7 @@ type Pending = {
   email: string;
   factor: string;
   start: number;
+  remember: boolean;
   recovery: boolean;
   org: string;
 };
@@ -59,7 +61,8 @@ function validatePassword(password?: string): asserts password is string {
 }
 
 export async function logout() {
-  const access = await get("access");
+  const access = await get("access"),
+    refresh = await get("refresh");
   await clear([
     ...pendingKeys,
     "access",
@@ -71,9 +74,21 @@ export async function logout() {
     "verifier",
   ]);
   if (access && !demo) {
-    const result = await db().auth.admin.signOut(access, "local");
-    if (result.error && ![401, 403, 404].includes(result.error.status ?? 0))
+    try {
+      // A remembered browser can log out long after its last access JWT expired.
+      const { data } = await db(false).auth.setSession({
+        access_token: access,
+        refresh_token: refresh,
+      });
+      if (!data.session) throw Error();
+      const result = await db().auth.admin.signOut(
+        data.session.access_token,
+        "local",
+      );
+      if (result.error && result.error.status !== 404) throw Error();
+    } catch {
       fail("Browser signed out. Session revocation could not be confirmed.");
+    }
   }
   return { url: "/login" };
 }
@@ -256,16 +271,20 @@ async function challenge(input: AuthInput) {
       fail("Password changed. Ask the owner to confirm session revocation.");
     return { url: "/login" };
   }
-  const seconds = Math.floor(
-    (start + sessionSeconds * 1000 - Date.now()) / 1000,
+  await issueSession(
+    {
+      sid,
+      uid,
+      email,
+      start,
+      factor,
+      remember: pending.remember === true,
+      verifiedAt: Date.now(),
+    },
+    access,
+    refresh,
+    org,
   );
-  await cookie(
-    "sessionGuard",
-    seal({ sid, uid, email, start, factor }, "shipflow-session-v1"),
-    seconds,
-  );
-  await login(access, refresh, seconds);
-  await cookie("tenant", org, seconds);
   await clear(["shop", "oauth"]);
   return { url: "/dashboard" };
 }
@@ -362,6 +381,7 @@ export async function authenticate(input: AuthInput) {
     start,
     org,
     factor,
+    remember: action === "login" && input.remember === true,
     recovery: action === "recover",
   };
   await clear(["access", "refresh", "sessionGuard", "oauth", "tenant", "shop"]);
@@ -369,6 +389,58 @@ export async function authenticate(input: AuthInput) {
   await cookie("pendingAccess", session.access_token, challengeLife);
   await cookie("pendingRefresh", session.refresh_token, challengeLife);
   return { mfa: true, qr, recovery: pending.recovery };
+}
+
+export function freshMfa(ctx: Context) {
+  const at = ctx.guard?.verifiedAt;
+  return !!at && at <= Date.now() && Date.now() - at < challengeLife * 1000;
+}
+
+// Only called after context() verifies identity, AAL2, membership and session.
+export async function reverify(ctx: Context, code: string) {
+  const g = ctx.guard;
+  if (!g || !/^\d{6}$/.test(code)) fail(denied);
+  await throttle(ctx.email, "auth");
+  const { auth } = db(false);
+  const { data } = await auth.setSession({
+    access_token: await get("access"),
+    refresh_token: await get("refresh"),
+  });
+  if (
+    !data.session ||
+    data.user?.id !== g.uid ||
+    claims(data.session.access_token).sid !== g.sid
+  )
+    fail(denied);
+  const result = await auth.mfa.challengeAndVerify({
+    factorId: g.factor,
+    code,
+  });
+  if (result.error || !result.data)
+    fail("Code rejected. Try a current authenticator code.");
+  const { access_token, refresh_token } = result.data;
+  const current = await auth.getUser(access_token);
+  if (current.error || !current.data.user?.email_confirmed_at) fail(denied);
+  const validated = validateGuard(
+    access_token,
+    await get("sessionGuard"),
+    current.data.user,
+  );
+  if (validated.sid !== g.sid || validated.uid !== g.uid) fail(denied);
+  if (cloud) {
+    const active = await db().rpc("shipflow_session", {
+      staff_id: g.uid,
+      sid: g.sid,
+    });
+    if (active.error || active.data !== true) fail("Sign in required");
+  }
+  await workspaceAccess(g.uid, g.email, g.start, ctx.id);
+  await issueSession(
+    { ...g, verifiedAt: Date.now() },
+    access_token,
+    refresh_token,
+    ctx.id,
+  );
 }
 
 export async function manageMember(ctx: Context, a: AuthInput) {

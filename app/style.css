@@ -849,6 +849,15 @@ dialog {
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
+form label.remember-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+.remember-choice input {
+  flex: none;
+}
 dialog button + button {
   margin-left: 8px;
 }

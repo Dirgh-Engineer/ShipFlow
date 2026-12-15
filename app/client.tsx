@@ -36,7 +36,12 @@ import {
 } from "../lib/model";
 import { Button } from "./button";
 import Orders from "./orders";
-import { AuthPanel, StaffManager, SecurityPanel } from "./auth-panel";
+import {
+  apiRequest,
+  AuthPanel,
+  StaffManager,
+  SecurityPanel,
+} from "./auth-panel";
 import type { EmployeeSummary } from "../lib/authz";
 import { Audit } from "./reports";
 import { recognize, mappingIssues } from "../lib/mapping";
@@ -117,11 +122,7 @@ const footer = (
   </footer>
 );
 async function call(action: string, params: object = {}) {
-  const r = await fetch("/api", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, ...params }),
-  });
+  const r = await apiRequest({ action, ...params });
   if (
     r.ok &&
     /spreadsheet|application\/zip/.test(r.headers.get("content-type") || "")
@@ -145,7 +146,9 @@ function fields(e: FormEvent<HTMLFormElement>) {
 export default function Client({
   page,
   demo,
+  resume,
 }: {
+  resume: boolean;
   page: string;
   demo: boolean;
 }) {
@@ -161,6 +164,27 @@ export default function Client({
     [master, setMaster] = useState(false),
     [headers, inspect] = useState<string[]>([]),
     [file, upload] = useState("");
+  const [resuming, checking] = useState(resume);
+  useEffect(() => {
+    if (!resume) return;
+    let active = true;
+    void Promise.resolve().then(async () => {
+      if (!active) return;
+      try {
+        const result = await call("resume");
+        if (active && result.authenticated) {
+          location.replace("/dashboard");
+          return;
+        }
+      } catch {
+        /* Invalid sessions return to the standard sign-in flow. */
+      }
+      if (active) checking(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [resume]);
   const pending = useRef(false);
   const [revision, bump] = useState(0);
   const current = nav.find((x) => x[0] === page);
@@ -219,7 +243,12 @@ export default function Client({
         msg(res.download ? "Workbook downloaded." : "Changes saved.");
     } catch (e) {
       const m = e instanceof Error ? e.message : "Request failed.";
-      if (m === "Access denied" || m === "Sign in required") set(undefined);
+      if (
+        action === "logout" ||
+        m === "Access denied" ||
+        m === "Sign in required"
+      )
+        set(undefined);
       if (m === "Sign in required")
         location.replace(new URL("/login", location.origin));
       else
@@ -261,6 +290,12 @@ export default function Client({
       )}
     </>
   );
+  if (resuming)
+    return (
+      <p role="status" className="pad">
+        Checking your session…
+      </p>
+    );
   if (!current)
     return (
       <div className="public">

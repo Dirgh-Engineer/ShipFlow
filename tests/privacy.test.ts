@@ -17,7 +17,7 @@ import { seal, unseal } from "../lib/shop";
 const shop = "unit-test.myshopify.com",
   id = randomUUID(),
   batch = randomUUID();
-const subject = vi.hoisted(() => ({ role: "Owner", save: vi.fn() }));
+const subject = vi.hoisted(() => ({ role: "Owner", save: vi.fn(), age: 0 }));
 let s = initial(false);
 vi.mock("../lib/session", () => {
   class PublicError extends Error {}
@@ -65,6 +65,7 @@ vi.mock("../lib/session", () => {
       role: subject.role,
       s,
       save: subject.save,
+      guard: { verifiedAt: Date.now() - subject.age },
       version: () => 0,
       orgs: [id],
     }),
@@ -98,6 +99,7 @@ beforeEach(() => {
   captured.mockReset();
   subject.save.mockReset();
   subject.role = "Owner";
+  subject.age = 0;
   s = initial(true);
   s.stores = {
     [shop]: seal(
@@ -201,6 +203,32 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+test("stale MFA blocks writes, staff, Shopify authorization and historical exports before side effects", async () => {
+  subject.age = 301000;
+  for (const action of [
+    "connect",
+    "disconnect",
+    "member",
+    "defaults",
+    "sender",
+    "package",
+    "template",
+    "review",
+    "password",
+    "export",
+  ]) {
+    const r = await post({
+      action,
+      password: "!Aa8" + randomUUID(),
+      batch: action === "export" ? batch : undefined,
+    });
+    expect(r.status).toBe(428);
+    expect(await r.json()).toEqual({ requireMfa: true });
+  }
+  expect(subject.save).not.toHaveBeenCalled();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect((await post({ action: "load", page: "history" })).status).toBe(200);
 });
 test("password and transport boundaries", async () => {
   expect(strongPassword("Complex&Unique931")).toBe(true);

@@ -31,6 +31,7 @@ vi.mock("../lib/session", () => ({
     role: "Owner",
     s: { stores: fake.stores },
     save: fake.save,
+    guard: { verifiedAt: Date.now() },
     oauthBinding: binding,
   }),
   get: (k: string) => fake.jar.get(k) || "",
@@ -251,15 +252,13 @@ test("read-only pagination backs off on throttle and stops on persistent limits"
   expect(api).toHaveBeenCalledTimes(3);
   for (const [, o] of api.mock.calls)
     expect(JSON.parse(o.body).query).toMatch(/^query /);
-  api
-    .mockReset()
-    .mockImplementation(
-      () =>
-        new Response(null, {
-          status: 429,
-          headers: { "retry-after": "0.001" },
-        }),
-    );
+  api.mockReset().mockImplementation(
+    () =>
+      new Response(null, {
+        status: 429,
+        headers: { "retry-after": "0.001" },
+      }),
+  );
   await expect(orders(shop, access)).rejects.toThrow();
   expect(api).toHaveBeenCalledTimes(3);
 });

@@ -14,13 +14,67 @@ type Result = {
   qr?: string;
   recovery?: boolean;
 };
-async function request(body: object) {
-  const response = await fetch("/api", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    cache: "no-store",
-    body: JSON.stringify(body),
+function askForCode() {
+  return new Promise<string>((resolve, reject) => {
+    const dialog = document.createElement("dialog"),
+      form = document.createElement("form"),
+      heading = document.createElement("h2"),
+      label = document.createElement("label"),
+      input = document.createElement("input"),
+      submit = document.createElement("button"),
+      cancel = document.createElement("button");
+    dialog.setAttribute("aria-label", "Verify sensitive action");
+    heading.textContent = "Confirm your identity";
+    label.textContent = "Current authenticator code";
+    input.autocomplete = "one-time-code";
+    input.required = true;
+    input.inputMode = "numeric";
+    input.pattern = "[0-9]{6}";
+    input.maxLength = 6;
+    input.autofocus = true;
+    label.append(input);
+    submit.textContent = "Verify and continue";
+    submit.className = "btn bg-blue-600 text-white rounded-lg font-semibold";
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.className = "link";
+    cancel.onclick = () => dialog.close();
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      dialog.close("verify");
+    };
+    dialog.onclose = () => {
+      const value = input.value;
+      input.value = "";
+      dialog.remove();
+      if (dialog.returnValue === "verify") resolve(value);
+      else reject(Error("Verification cancelled. No changes made."));
+    };
+    form.append(heading, label, submit, cancel);
+    dialog.append(form);
+    document.body.append(dialog);
+    dialog.showModal();
   });
+}
+export async function apiRequest(body: object) {
+  const send = (payload: object) =>
+    fetch("/api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify(payload),
+    });
+  const response = await send(body);
+  // Only retry an explicit precondition failure, never an uncertain write.
+  if (
+    response.status === 428 &&
+    (await response.clone().json()).requireMfa === true
+  )
+    return send({ ...body, stepCode: await askForCode() });
+  return response;
+}
+async function request(body: object) {
+  const response = await apiRequest(body);
   const r: Result = await response.json().catch(() => ({}));
   if (!response.ok)
     throw Error(
@@ -74,9 +128,11 @@ export function AuthPanel({ page }: { page: string }) {
     setBusy(true);
     setError("");
     try {
+      const fields = new FormData(e.currentTarget);
       const r = await request({
         action,
-        ...Object.fromEntries(new FormData(e.currentTarget)),
+        ...Object.fromEntries(fields),
+        remember: action === "login" && fields.has("remember"),
       });
       if (r.mfa) setPending(r);
       else if (action === "forgot") setSent(true);
@@ -174,6 +230,12 @@ export function AuthPanel({ page }: { page: string }) {
               </label>
             )
           )}
+          {action === "login" && (
+            <label className="remember-choice">
+              <input type="checkbox" name="remember" /> Remember me on this
+              device for up to 30 days
+            </label>
+          )}
         </>
       )}
       {error && (
@@ -251,9 +313,11 @@ export function SecurityPanel() {
         Sign-in protection
       </h2>
       <p>
-        Authenticator verification is required. Sessions expire after eight
-        hours. If you lose your authenticator or suspect account misuse, report
-        it to the workspace owner immediately.
+        Authenticator verification is required. Sessions last up to 30 days.
+        Choose Remember me only on a trusted device. Sensitive changes require a
+        code verified within the last five minutes. If you lose your
+        authenticator or suspect account misuse, report it to the workspace
+        owner immediately.
       </p>
       <h3 className="flex items-center gap-2">
         <KeyRound size={17} />

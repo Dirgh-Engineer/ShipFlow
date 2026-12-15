@@ -111,6 +111,7 @@ Object.assign(session, {
       orgs: [id],
       role: mode === "employee" ? "Shipping employee" : "Owner",
       email: "owner@example.com",
+      guard: { verifiedAt: Date.now() },
       version: () => v,
       save: async () => {
         if (v !== record.v) session.fail("Conflict");

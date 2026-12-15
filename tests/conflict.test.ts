@@ -29,8 +29,16 @@ vi.mock("next/headers", () => ({
       k === "sessionGuard"
         ? {
             value: seal(
-              { sid, factor, email, uid, start: Date.now() },
-              "shipflow-session-v1",
+              {
+                sid,
+                factor,
+                email,
+                uid,
+                start: Date.now(),
+                verifiedAt: Date.now(),
+                remember: false,
+              },
+              "shipflow-session-v2",
             ),
           }
         : undefined,

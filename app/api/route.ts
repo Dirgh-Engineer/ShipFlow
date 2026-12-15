@@ -25,6 +25,8 @@ import {
 } from "../../lib/model";
 import {
   authenticate,
+  freshMfa,
+  reverify,
   manageMember,
   staffDirectory,
   changePassword,
@@ -63,8 +65,14 @@ const reply = (data: unknown) =>
   NextResponse.json(data, { headers: { "Cache-Control": "no-store" } });
 const schema = z.object({
   settings: z.boolean().optional(),
+  remember: z.boolean().optional(),
+  stepCode: z
+    .string()
+    .regex(/^\d{6}$/)
+    .optional(),
   action: z.enum([
     "mode",
+    "resume",
     "mfa",
     "enroll",
     "activate",
@@ -152,11 +160,7 @@ export async function POST(req: Request) {
       return reply(await authenticate(a));
     const ctx = await context(a.org),
       { id, s, save, role } = ctx;
-    if (action === "password") {
-      if (demo || !password) fail("Check password.");
-      await changePassword(ctx, password);
-      return reply({ url: "/login" });
-    }
+    if (action === "resume") return reply({ authenticated: !demo });
     if (
       ["member", "connect", "disconnect"].includes(action) &&
       role !== "Owner"
@@ -164,10 +168,40 @@ export async function POST(req: Request) {
       fail("Access denied");
     if ((action === "export" && !ship(role)) || (a.batch && !admin(role)))
       fail("Access denied");
-    if (!["load", "export"].includes(action) && !admin(role))
+    if (!["load", "export", "password"].includes(action) && !admin(role))
       fail("Administrator required.");
-    if (action !== "load" && ctx.version() !== a.version)
+    if (
+      action !== "load" &&
+      action !== "password" &&
+      ctx.version() !== a.version
+    )
       fail("Workspace changed. Refresh before continuing.");
+    const sensitive =
+      [
+        "password",
+        "member",
+        "connect",
+        "disconnect",
+        "defaults",
+        "sender",
+        "package",
+        "template",
+        "review",
+      ].includes(action) ||
+      (action === "export" && !!a.batch);
+    if (!demo && sensitive && !freshMfa(ctx)) {
+      if (!a.stepCode)
+        return NextResponse.json(
+          { requireMfa: true },
+          { status: 428, headers: { "Cache-Control": "no-store" } },
+        );
+      await reverify(ctx, a.stepCode);
+    }
+    if (action === "password") {
+      if (demo || !password) fail("Check password.");
+      await changePassword(ctx, password);
+      return reply({ url: "/login" });
+    }
     if (action === "member") return reply(await manageMember(ctx, a));
     if (action === "export" && !demo)
       await throttle(id + "|" + ctx.email, "export");
@@ -526,8 +560,9 @@ export async function GET(req: Request) {
       req.url,
       e.SHOPIFY_CLIENT_SECRET!,
     );
-    const { id, oauthBinding, s, role, save } = await context();
-    if (role !== "Owner") throw Error();
+    const ctx = await context();
+    const { id, oauthBinding, s, role, save } = ctx;
+    if (role !== "Owner" || !freshMfa(ctx)) throw Error();
     checkState(await get("oauth"), oauthBinding, shop, state);
     await cookie("oauth", "", 0);
     const existing = await db()

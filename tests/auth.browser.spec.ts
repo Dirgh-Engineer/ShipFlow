@@ -41,6 +41,8 @@ async function mockAuth(page: Page, role: string) {
     if (action === "forgot")
       return route.fulfill({ json: { message: "Check your inbox." } });
     if (action === "member") {
+      if (req.postDataJSON().stepCode !== "123456")
+        return route.fulfill({ status: 428, json: { requireMfa: true } });
       assigned = stores;
       return route.fulfill({ json: { message: "Invitation queued." } });
     }
@@ -109,6 +111,8 @@ test("owner chooses explicit store assignments and confirms before inviting", as
   expect(api.actions).not.toContain("member");
   page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Send invitation" }).click();
+  await page.getByLabel("Current authenticator code").fill("123456");
+  await page.getByRole("button", { name: "Verify and continue" }).click();
   await expect.poll(api.assigned).toEqual([shop]);
 });
 test("administrator navigation hides owner-only pages and rejects a direct employee management URL", async ({

@@ -4,6 +4,8 @@ import { initial } from "../lib/model";
 import { authorizedStores, canSignIn } from "../lib/authz";
 import {
   authenticate,
+  freshMfa,
+  reverify,
   manageMember,
   logout,
   staffDirectory,
@@ -20,6 +22,7 @@ const account = "synthetic@example.invalid",
   shop = "test-a.myshopify.com",
   other = "test-b.myshopify.com";
 const jar = new Map<string, string>();
+const ages = new Map<string, number | undefined>();
 let trustedEmail = account,
   serverSession = true;
 const configured = () => ({
@@ -111,6 +114,7 @@ vi.mock("next/headers", () => ({
     ) => {
       expect(opts.httpOnly).toBe(true);
       expect(opts.sameSite).toBe("lax");
+      ages.set(key, opts.maxAge);
       if (opts.maxAge === 0) jar.delete(key);
       else jar.set(key, value);
     },
@@ -181,9 +185,12 @@ function setup(role: string) {
 beforeEach(() => {
   vi.stubEnv("TOKEN_KEY", randomBytes(32).toString("base64"));
   jar.clear();
+  ages.clear();
   setup("Owner");
 });
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllEnvs();
 });
@@ -242,10 +249,13 @@ test("first MFA enrollment, downgraded AAL, expired guard and wrong user", async
   await expect(complete()).rejects.toThrow("Authentication failed");
   expect(jar.has("access")).toBe(false);
   for (const guard of [
-    { start: Date.now() - 9 * 3600000, uid },
+    { start: Date.now() - 30 * 86400000, uid },
     { start: Date.now(), uid: worker },
   ]) {
-    const value = seal({ ...guard, email, sid, factor }, "shipflow-session-v1");
+    const value = seal(
+      { ...guard, email, sid, factor, remember: true, verifiedAt: guard.start },
+      "shipflow-session-v2",
+    );
     expect(() => validateGuard(token("aal2"), value, user())).toThrow(
       "Sign in required",
     );
@@ -415,4 +425,85 @@ test("private deployment requires matching edge identity, organization and activ
   serverSession = false;
   await expect(privateSession.context()).rejects.toThrow("Sign in required");
   serverSession = true;
+});
+test("remember choice survives MFA, rotation and step-up without extending the absolute deadline", async () => {
+  vi.useFakeTimers();
+  const now = Date.now(),
+    day = 86400000;
+  await authenticate({
+    action: "login",
+    email,
+    password: password(),
+    remember: true,
+    fields: {},
+  });
+  expect(jar.has("sessionGuard")).toBe(false);
+  await complete();
+  for (const key of ["access", "refresh", "sessionGuard", "tenant"])
+    expect(ages.get(key)).toBe(2592000);
+  expect(freshMfa(await context())).toBe(true);
+  vi.setSystemTime(now + 29 * day);
+  const rotated = randomUUID();
+  const sessionSpy = vi
+    .spyOn(auth, "setSession")
+    .mockResolvedValueOnce({
+      data: {
+        user: user(),
+        session: { access_token: token("aal2"), refresh_token: rotated },
+      },
+    });
+  const old = await context();
+  expect(freshMfa(old)).toBe(false);
+  expect(jar.get("refresh")).toBe(rotated);
+  expect(ages.get("refresh")).toBe(86400);
+  await expect(reverify(old, "000000")).rejects.toThrow("Code rejected");
+  expect(freshMfa(await context())).toBe(false);
+  await reverify(old, "123456");
+  expect(freshMfa(await context())).toBe(true);
+  expect(ages.get("sessionGuard")).toBe(86400);
+  vi.setSystemTime(now + 29 * day + 300000);
+  expect(freshMfa(await context())).toBe(false);
+  vi.setSystemTime(now + 30 * day);
+  sessionSpy.mockClear();
+  await expect(context()).rejects.toThrow("Sign in required");
+  expect(sessionSpy).not.toHaveBeenCalled();
+  expect(s.stores).toEqual(configured().stores);
+});
+test("browser-only login cannot be upgraded by the MFA request or a later refresh", async () => {
+  await begin();
+  await authenticate({
+    action: "mfa",
+    code: "123456",
+    remember: true,
+    fields: {},
+  });
+  vi.spyOn(auth, "setSession").mockResolvedValueOnce(signin());
+  await expect(context()).rejects.toThrow("Sign in required");
+  for (const key of ["access", "refresh", "sessionGuard", "tenant"])
+    expect(ages.get(key)).toBeUndefined();
+  await logout();
+  expect(auth.admin.signOut).toHaveBeenCalledWith(token("aal2"), "local");
+  expect(jar.size).toBe(0);
+});
+test("invalid session seal cannot refresh tokens", async () => {
+  await begin();
+  await complete();
+  jar.set("sessionGuard", "invalid");
+  const spy = vi.spyOn(auth, "setSession");
+  await expect(context()).rejects.toThrow("Sign in required");
+  expect(spy).not.toHaveBeenCalled();
+});
+test("failed logout revocation still clears remembered cookies", async () => {
+  await authenticate({
+    action: "login",
+    email,
+    password: password(),
+    remember: true,
+    fields: {},
+  });
+  await complete();
+  auth.admin.signOut.mockRejectedValueOnce(Error("offline"));
+  await expect(logout()).rejects.toThrow("revocation could not be confirmed");
+  expect(jar.size).toBe(0);
+  await expect(context()).rejects.toThrow("Sign in required");
 });

@@ -1,6 +1,6 @@
 # Shipping shift guide
 
-1. Use a managed encrypted device. Open the approved private hostname and authenticate with your own approved identity, ShipFlow password and authenticator. Activate only from a requested invitation. Report unexpected prompts.
+1. Use a managed encrypted device. Select Remember me only on your own trusted work device to resume for up to 30 days. Leave it off on shared devices and sign out explicitly after every shift. An expired or revoked session requires a new sign-in with your authenticator. Open the approved private hostname and authenticate with your own approved identity, ShipFlow password and authenticator. Activate only from a requested invitation. Report unexpected prompts.
 2. Choose your assigned store or the combined view. Refresh orders. Check the store and sync time. After an error stop and refresh successfully before shipping. Shopify order numbers may repeat across stores.
 3. Search by order reference or recipient name. Narrow dates, payment, fulfillment or delivery status. Check missing information, special delivery and suspected boxes. Send exceptions to the administrator through the approved private channel. Never alter an address to bypass a hold.
 4. Select eligible orders or select all eligible within the filters. Check the count across pages. Clear selection to start over. Eligibility does not establish payment, carrier acceptance or actual package dimensions.

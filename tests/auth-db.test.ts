@@ -68,6 +68,30 @@ test("003 enforces role permissions, AAL2, active sessions and retry limits", as
       "reset role;update auth.sessions set created_at=now()-interval '9 hours';set role service_role",
     );
     expect((await active()).rows).toEqual([{ ok: false }]);
+    await db.exec("reset role");
+    const lifetime = readFileSync(
+      "supabase/migrations/005_session_lifetime.sql",
+      "utf8",
+    );
+    await db.exec(lifetime);
+    await db.exec(lifetime);
+    await db.exec("set role authenticated");
+    await expect(active()).rejects.toThrow();
+    await db.exec("reset role; set role service_role");
+    expect((await active()).rows).toEqual([{ ok: true }]);
+    for (const [change, ok] of [
+      ["created_at=now()-interval '719 hours'", true],
+      ["not_after=now()-interval '1 second'", false],
+      ["not_after=null, created_at=now()-interval '720 hours'", false],
+      ["created_at=now()-interval '1 day'", true],
+    ] as const) {
+      await db.exec(
+        "reset role;update auth.sessions set " +
+          change +
+          ";set role service_role",
+      );
+      expect((await active()).rows).toEqual([{ ok }]);
+    }
     await db.exec("reset role;delete from auth.sessions;set role service_role");
     expect((await active()).rows).toEqual([{ ok: false }]);
   } finally {

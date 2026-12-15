@@ -3,7 +3,7 @@ import { canSignIn } from "./authz";
 import { createClient } from "@supabase/supabase-js";
 import { initial, State, columns } from "./model";
 import { createHash } from "crypto";
-import { scopeValid, unseal } from "./shop";
+import { scopeValid, seal, unseal } from "./shop";
 import { expireSnapshot, secureOrigin, securityEvent } from "./privacy";
 const e = process.env;
 export const base = e.APP_URL || "http://localhost:3000";
@@ -60,12 +60,16 @@ export function fail(message: string): never {
   throw new PublicError(message);
 }
 export class PublicError extends Error {}
-export async function cookie(k: string, v: string, age = 604800) {
+export async function cookie(
+  k: string,
+  v: string,
+  age: number | null = 604800,
+) {
   (await cookies()).set(k, v, {
     httpOnly: true,
     sameSite: "lax",
     secure: base.startsWith("https:"),
-    maxAge: age,
+    ...(age === null ? {} : { maxAge: age }),
     path: "/",
   });
 }
@@ -105,7 +109,49 @@ export async function limit(req: Request) {
   fail("Too many requests. Try again in a minute.");
 }
 export const cloud = base.startsWith("https:");
-export const sessionSeconds = 8 * 60 * 60;
+export const sessionSeconds = 30 * 86400;
+export type Guard = {
+  uid: string;
+  sid: string;
+  email: string;
+  start: number;
+  factor: string;
+  remember: boolean;
+  verifiedAt: number;
+};
+const binding = "shipflow-session-v2";
+function readGuard(value: string): Guard {
+  try {
+    const g: Guard = unseal(value, binding);
+    const now = Date.now();
+    if (
+      typeof g.remember === "boolean" &&
+      Number.isSafeInteger(g.start) &&
+      Number.isSafeInteger(g.verifiedAt) &&
+      g.start <= g.verifiedAt &&
+      g.verifiedAt <= now &&
+      now - g.start < sessionSeconds * 1000
+    )
+      return g;
+  } catch {}
+  fail("Sign in required");
+}
+export async function issueSession(
+  guard: Guard,
+  access: string,
+  refresh: string,
+  org: string,
+) {
+  const remaining = Math.floor(
+    (guard.start + sessionSeconds * 1000 - Date.now()) / 1000,
+  );
+  if (remaining <= 0 || !access || !refresh) fail("Sign in required");
+  const age = guard.remember ? remaining : null;
+  await cookie("sessionGuard", seal(guard, binding), age);
+  await cookie("access", access, age);
+  await cookie("refresh", refresh, age);
+  await cookie("tenant", org, age);
+}
 export async function requireIdentity(email: string) {
   if (
     cloud &&
@@ -130,15 +176,6 @@ export async function throttle(identity: string, kind: "auth" | "export") {
     );
   }
 }
-export async function login(
-  access: string,
-  refresh: string,
-  seconds = sessionSeconds,
-) {
-  if (!access || !refresh || seconds <= 0) fail("Sign in required");
-  await cookie("access", access, seconds);
-  await cookie("refresh", refresh, seconds);
-}
 export function claims(token: string) {
   // Use only after Supabase getUser verified this exact access token.
   const body = JSON.parse(
@@ -158,7 +195,7 @@ export function validateGuard(
 ) {
   try {
     const { sid, aal } = claims(token);
-    const a = unseal(guard, "shipflow-session-v1");
+    const a = readGuard(guard);
     if (
       aal === "aal2" &&
       a.sid === sid &&
@@ -174,7 +211,7 @@ export function validateGuard(
           f.id === a.factor,
       )
     )
-      return { sid, start: a.start as number };
+      return a;
   } catch {}
   fail("Sign in required");
 }
@@ -221,6 +258,7 @@ export function businessVersion(s: State) {
   );
 }
 export async function context(requested?: string) {
+  let guard: Guard | undefined;
   let oauthBinding = "",
     id = await get("tenant"),
     email = "alex@example.com",
@@ -236,10 +274,15 @@ export async function context(requested?: string) {
     }
     row = structuredClone(sessions.get(id)!);
   } else {
+    const signed = await get("sessionGuard");
+    readGuard(signed); // Reject expired or forged guards before rotating tokens.
     const client = db(false);
+    const access_token = await get("access"),
+      refresh_token = await get("refresh");
+    // Supabase setSession exchanges expired JWTs for a rotated token pair.
     const { data } = await client.auth.setSession({
-      access_token: await get("access"),
-      refresh_token: await get("refresh"),
+      access_token,
+      refresh_token,
     });
     if (!data.session || !data.user?.email_confirmed_at || !data.user.email)
       fail("Sign in required");
@@ -253,11 +296,12 @@ export async function context(requested?: string) {
     email = verified.data.user.email.toLowerCase();
     await requireIdentity(email);
     const uid = verified.data.user.id;
-    const { sid: sessionId, start } = validateGuard(
+    guard = validateGuard(
       data.session.access_token,
-      await get("sessionGuard"),
+      signed,
       verified.data.user,
     );
+    const { sid: sessionId, start } = guard;
     if (cloud) {
       const r = await db().rpc("shipflow_session", {
         staff_id: uid,
@@ -272,13 +316,25 @@ export async function context(requested?: string) {
     if (!id || !orgs.includes(id)) fail("Access denied");
     row = await workspace(id);
     if (!canSignIn(row.state, id, uid, email, start)) fail("Access denied");
-    await login(
-      data.session.access_token,
-      data.session.refresh_token,
-      Math.floor((start + sessionSeconds * 1000 - Date.now()) / 1000),
-    );
+    if (
+      access_token !== data.session.access_token ||
+      refresh_token !== data.session.refresh_token
+    )
+      await issueSession(
+        guard,
+        data.session.access_token,
+        data.session.refresh_token,
+        id,
+      );
+    else if (id !== (await get("tenant")))
+      await cookie(
+        "tenant",
+        id,
+        guard.remember
+          ? Math.floor((start + sessionSeconds * 1000 - Date.now()) / 1000)
+          : null,
+      );
     oauthBinding = ["shopify-oauth", id, uid, sessionId].join(":");
-    await cookie("tenant", id);
   }
   const s = row.state,
     role = s.members[email];
@@ -358,6 +414,7 @@ export async function context(requested?: string) {
     save,
     orgs,
     oauthBinding,
+    guard,
     version: () => businessVersion(s),
   };
 }
